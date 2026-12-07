@@ -145,6 +145,32 @@ impl Updater {
         FileExt::try_lock_exclusive(&file).map_err(|_| "update operation already in progress")?;
         Ok(Lock(file))
     }
+    fn execution_lock(&self) -> Result<Lock> {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.dir().join("execution.lock"))?;
+        FileExt::try_lock_exclusive(&file).map_err(|_| "updater already executing")?;
+        Ok(Lock(file))
+    }
+    async fn require_inactive_unit(&self) -> Result<()> {
+        // The process lock can be released just before systemd finishes the oneshot.
+        // Reject that terminal-cleanup window instead of silently losing another start.
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("systemctl")
+                .args(["show", "--property=ActiveState", "--value", UPDATE_UNIT])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await??;
+        if !output.status.success() || !updater_inactive(std::str::from_utf8(&output.stdout)?) {
+            return Err("updater unit is not inactive; retry after it finishes".into());
+        }
+        Ok(())
+    }
     pub async fn state(&self) -> Result<State> {
         match tokio::fs::read(self.dir().join("state.json")).await {
             Ok(raw) if raw.len() <= 16384 => Ok(serde_json::from_slice(&raw)?),
@@ -184,7 +210,9 @@ impl Updater {
     }
     pub async fn check(&self) -> Result<State> {
         let _lock = self.lock()?;
+        let _execution = self.execution_lock()?;
         self.reject_applying().await?;
+        self.require_inactive_unit().await?;
         self.set("checking", None, None).await?;
         match self.fetch_verified(None).await {
             Ok((manifest, _, _, release)) => {
@@ -350,7 +378,9 @@ impl Updater {
     }
     pub async fn download(&self, version: Option<&str>) -> Result<State> {
         let _lock = self.lock()?;
+        let _execution = self.execution_lock()?;
         self.reject_applying().await?;
+        self.require_inactive_unit().await?;
         let outcome: Result<String> = async {
             let (manifest, raw, signature, _) = self.fetch_verified(version).await?;
             let asset = self.validate(&manifest, true)?;
@@ -410,6 +440,9 @@ impl Updater {
         }
         canonical_version(version)?;
         let _lock = self.lock()?;
+        let execution = self.execution_lock()?;
+        self.reject_applying().await?;
+        self.require_inactive_unit().await?;
         let state = self.state().await?;
         if state.state != "downloaded" || state.target_version.as_deref() != Some(version) {
             return Err("version is not downloaded".into());
@@ -427,19 +460,31 @@ impl Updater {
             Some("Waiting for the active task to fully settle"),
         )
         .await?;
+        // waitingForIdle now excludes other operations. Release both locks before
+        // dispatch so the new executor cannot race this request's held locks.
+        drop(_lock);
+        drop(execution);
         // systemd owns the execution process; this command returns before main-service restart.
-        let status = Command::new("systemctl")
-            .args(["start", "--no-block", UPDATE_UNIT])
-            .status()
-            .await?;
-        if !status.success() {
-            let _ = tokio::fs::remove_file(self.dir().join("block-work")).await;
-            self.set(
-                "failed",
-                Some(version),
-                Some("Could not start updater unit"),
-            )
-            .await?;
+        let started = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("systemctl")
+                .args(["start", "--no-block", UPDATE_UNIT])
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await;
+        if !matches!(started, Ok(Ok(status)) if status.success()) {
+            let _lock = self.lock()?;
+            let state = self.state().await?;
+            if state.state == "waitingForIdle" && state.target_version.as_deref() == Some(version) {
+                self.set(
+                    "failed",
+                    Some(version),
+                    Some("Could not start updater unit"),
+                )
+                .await?;
+                let _ = tokio::fs::remove_file(self.dir().join("block-work")).await;
+            }
             return Err("systemd updater start failed".into());
         }
         self.state().await
@@ -464,14 +509,7 @@ impl Updater {
     }
     pub async fn execute(&self) -> Result<()> {
         // Separate execution lock permits main's status/cancel while the task is running.
-        let execution_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(self.dir().join("execution.lock"))?;
-        FileExt::try_lock_exclusive(&execution_file).map_err(|_| "updater already executing")?;
-        let _execution = Lock(execution_file);
+        let _execution = self.execution_lock()?;
         let initial = self.state().await?;
         if initial.state == "applying" {
             return self.recover_interrupted().await;
@@ -684,6 +722,9 @@ impl Updater {
         }
         Ok(())
     }
+}
+fn updater_inactive(state: &str) -> bool {
+    matches!(state.trim(), "inactive" | "failed")
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)

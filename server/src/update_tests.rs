@@ -133,6 +133,73 @@ fn release_urls_semver_and_rollback_paths_are_fixed() {
         assert!(!trusted_url(&reqwest::Url::parse(bad).unwrap()));
     }
 }
+#[test]
+fn only_inactive_or_failed_updater_units_accept_new_operations() {
+    for state in ["inactive", "failed", "inactive\n", " failed\n"] {
+        assert!(updater_inactive(state), "{state:?}");
+    }
+    for state in [
+        "active",
+        "activating",
+        "deactivating",
+        "reloading",
+        "maintenance",
+        "",
+        "unknown",
+        "inactive\nactive",
+    ] {
+        assert!(!updater_inactive(state), "{state:?}");
+    }
+}
+
+#[tokio::test]
+async fn executing_updater_rejects_metadata_operations_without_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let updates = dir.path().join("updates");
+    tokio::fs::create_dir(&updates).await.unwrap();
+    let config: Config = serde_json::from_value(json!({
+        "tokenFile":"unused", "adminTokenFile":"unused", "stateDir":dir.path(), "projects":[]
+    }))
+    .unwrap();
+    let updater = Updater::new(
+        Arc::new(config),
+        Secrets {
+            token: "connection".into(),
+            admin: "admin".into(),
+        },
+        dir.path().join("unused-config"),
+        "1.8.0".into(),
+    )
+    .unwrap();
+    updater.set("downloaded", Some("0.2.0"), None).await.unwrap();
+    tokio::fs::write(updates.join("manifest.json"), b"unchanged")
+        .await
+        .unwrap();
+    let before = tokio::fs::read(updates.join("state.json")).await.unwrap();
+    let _execution = updater.execution_lock().unwrap();
+    for result in [
+        updater.check().await,
+        updater.download(None).await,
+        updater.apply("0.2.0", true).await,
+    ] {
+        let Err(error) = result else {
+            panic!("executing updater must reject operation");
+        };
+        assert!(error.to_string().contains("updater already executing"));
+    }
+    assert_eq!(
+        tokio::fs::read(updates.join("state.json")).await.unwrap(),
+        before
+    );
+    assert_eq!(
+        tokio::fs::read(updates.join("manifest.json")).await.unwrap(),
+        b"unchanged"
+    );
+    assert!(!tokio::fs::try_exists(updates.join("block-work"))
+        .await
+        .unwrap());
+}
+
 #[tokio::test]
 async fn execute_without_confirmed_pending_work_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();

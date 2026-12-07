@@ -20,7 +20,7 @@
 
 复制示例配置并调整项目绝对路径；只允许配置内项目，不接受手机传入任意 cwd。通过 `openssl rand -hex 32` 各生成一个连接和管理员 token，妥善保存，勿输出到公开记录。
 
-安装两个 systemd unit，执行 `systemctl daemon-reload && systemctl enable --now pi-pocket.service`。更新 unit 不启用为常驻服务。`TimeoutStopSec=infinity` 和 `KillMode=process` 是为了正常停止时不强制中断正在运行的 Pi；有任务时停止可能长期等待，请不要随意 kill -9。
+安装两个 systemd unit，执行 `systemctl daemon-reload && systemctl enable pi-pocket.service pi-pocket-update.service && systemctl start pi-pocket.service`。更新 unit 仅为启动恢复启用：无已确认的待更新任务时立即退出，不是第二个常驻进程。`TimeoutStopSec=infinity` 和 `KillMode=process` 是为了正常停止时不强制中断正在运行的 Pi；有任务时停止可能长期等待，请不要随意 kill -9。
 
 ## Cloudflare
 
