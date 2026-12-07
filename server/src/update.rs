@@ -388,7 +388,7 @@ pub fn verify_file(path: &Path, asset: &Asset) -> Result<()> {
 pub fn extract_exact(archive: &Path, destination: &Path) -> Result<()> {
     let file=File::open(archive)?;
     let decoder=flate2::read::GzDecoder::new(file);
-    let mut tar=tar::Archive::new(decoder); let mut count=0;
+    let mut tar=tar::Archive::new(decoder.take(MAX_ARTIFACT+4096)); let mut count=0;
     for entry in tar.entries()? {
         let mut entry=entry?;
         if entry.path_bytes().as_ref()!=b"pi-pocket-server" || !entry.header().entry_type().is_file() || entry.size()==0 || entry.size()>MAX_ARTIFACT || count!=0 {return Err("archive must contain exactly one regular pi-pocket-server entry".into());}
