@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import io.github.geliya23.pipocket.databinding.ActivityMainBinding
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.sample
 import kotlinx.serialization.json.*
 
 class MainActivity : AppCompatActivity() {
@@ -27,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val adapter = ChatAdapter()
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let(vm::attach) }
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater); setContentView(binding.root)
@@ -53,7 +55,7 @@ class MainActivity : AppCompatActivity() {
         binding.title.setOnClickListener { sessionActions() }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                vm.state.collect { state ->
+                vm.state.sample(50).collect { state ->
                     binding.status.text = state.status + if (state.conversation.busy) " • Working" else " • Idle"
                     binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else "Pi Pocket · ${state.sessionId.take(10)}"
                     val manager = binding.messages.layoutManager as LinearLayoutManager
@@ -124,14 +126,15 @@ class MainActivity : AppCompatActivity() {
     }
     private fun sessionActions() {
         if (vm.state.value.sessionId.isBlank()) return
-        AlertDialog.Builder(this).setTitle("Session actions").setItems(arrayOf("Rename", "Thinking level", "Compact context", "Clear queued messages", "Reconnect / resync", "Session statistics")) { _, i ->
+        AlertDialog.Builder(this).setTitle("Session actions").setItems(arrayOf("Rename", "Thinking level", "Compact context", "Clear queued messages", "Reconnect / resync", "Session statistics", "Acknowledge uncertain commands")) { _, i ->
             when (i) {
                 0 -> { val field = EditText(this); AlertDialog.Builder(this).setTitle("Session name").setView(field).setPositiveButton("Rename") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("Cancel", null).show() }
                 1 -> { val levels = arrayOf("off", "minimal", "low", "medium", "high", "xhigh"); AlertDialog.Builder(this).setTitle("Thinking level").setItems(levels) { _, n -> vm.rpc("set_thinking_level", buildJsonObject { put("level", levels[n]) }) }.show() }
                 2 -> AlertDialog.Builder(this).setMessage("Compact the current session context?").setPositiveButton("Compact") { _, _ -> vm.rpc("compact") }.setNegativeButton("Cancel", null).show()
                 3 -> AlertDialog.Builder(this).setMessage("Clear queued steer/follow-up messages?").setPositiveButton("Clear") { _, _ -> vm.rpc("clear_queue") }.setNegativeButton("Cancel", null).show()
-                4 -> vm.reconnect()
+                4 -> vm.refreshHistory()
                 5 -> { vm.rpc("get_session_stats"); toast("Statistics requested; see status after response") }
+                6 -> AlertDialog.Builder(this).setMessage("First inspect resynced history to determine what ran. Clear ${vm.state.value.pendingCount} local uncertain markers? This never resends commands or cancels work.").setPositiveButton("Acknowledge") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("Keep markers", null).show()
             }
         }.show()
     }
@@ -152,7 +155,7 @@ class MainActivity : AppCompatActivity() {
         val job = lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.updates.state.collect {
             label.text = it.message; progress.progress = it.progress
             progress.visibility = if (it.downloading) View.VISIBLE else View.GONE
-            check.isEnabled = !it.checking && !it.downloading; download.isEnabled = it.available != null && !it.downloading && !it.ready
+            check.isEnabled = !it.checking && !it.downloading; download.isEnabled = it.available != null && !it.checking && !it.downloading && !it.ready
             cancel.isEnabled = it.downloading; install.isEnabled = it.ready
         } } }
         dialog.setOnDismissListener { job.cancel() }; dialog.show(); vm.updates.check(false)

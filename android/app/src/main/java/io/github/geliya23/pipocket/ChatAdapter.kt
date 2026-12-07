@@ -26,11 +26,11 @@ class ChatAdapter : ListAdapter<ChatRow, ChatAdapter.Holder>(object : DiffUtil.I
         val prefix = if (row.tool) "${if (row.running) "◌" else "✓"} ${row.role} · tap to ${if (row.id in expanded) "fold" else "expand"}" else row.role.replaceFirstChar { it.uppercase() }
         holder.text.text = Markdown.render(prefix + if (row.tool && row.id !in expanded) "" else "\n" + row.text)
         holder.text.contentDescription = if (row.tool && row.id !in expanded) "$prefix. Tool result collapsed." else null
-        holder.text.setOnClickListener(if (row.tool) ({
+        holder.text.setOnClickListener(if (row.tool) android.view.View.OnClickListener {
             if (!expanded.add(row.id)) expanded.remove(row.id)
             while (expanded.size > EventReducer.MAX_ROWS) expanded.remove(expanded.first())
             val index = currentList.indexOfFirst { it.id == row.id }; if (index >= 0) notifyItemChanged(index)
-        }) else null)
+        } else null)
     }
 }
 /** Safe textual Markdown baseline: source remains readable; no remote image fetch or HTML execution. */

@@ -88,6 +88,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         if (foreground) { retry?.cancel(); retry = viewModelScope.launch { delay((1000L shl retries.coerceAtMost(5)).coerceAtMost(30000)); retries++; connect() } }
     }
     fun reconnect() { retries = 0; connect() }
+    fun refreshHistory() = run { resync(); reconnect() }
+    fun acknowledgeUncertain() { pending.clear(); change { it.copy(pendingCount = 0, status = "Uncertain commands acknowledged locally; nothing resent") } }
     private suspend fun handle(event: JsonObject) {
         if (event.text("sessionId").isNotBlank() && event.text("sessionId") != state.value.sessionId) return
         if (event.text("type") == "hello") {
@@ -105,6 +107,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             when (r.text("command")) {
                 "get_state" -> change { it.copy(conversation = it.conversation.copy(busy = data.flag("isStreaming")), model = data.obj("model").text("id")) }
                 "get_available_models" -> change { it.copy(models = data.array("models").mapNotNull { m -> m as? JsonObject }.take(500)) }
+                "get_session_stats" -> change { it.copy(status = "Session statistics: ${data.toString().take(1600)}") }
+                "set_model", "set_thinking_level", "set_session_name", "compact", "clear_queue" -> if (r["success"] != JsonPrimitive(false)) change { it.copy(status = "${r.text("command")} completed") }
             }
         }
         val reduced = EventReducer.reduce(state.value.conversation, event)
@@ -120,10 +124,11 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.connected) rpc("get_state")
     }
     fun olderHistory() = run {
+        check(!state.value.conversation.busy) { "Wait until Pi settles before browsing earlier history" }
         val cursor = state.value.historyCursor ?: return@run
         val session = state.value.sessionId
         val result = api.rest(PocketApi.query("/api/v1/sessions/$session/history", "limit", "50", "before", cursor))
-        if (session == state.value.sessionId) change { it.copy(conversation = it.conversation.copy(rows = (EventReducer.history(result.array("items")) + it.conversation.rows).distinctBy { r -> r.id }.take(200)), historyCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull) }
+        if (session == state.value.sessionId) change { it.copy(conversation = it.conversation.copy(rows = (EventReducer.history(result.array("items")) + it.conversation.rows).distinctBy { r -> r.id }.take(200)), historyCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull, status = "Browsing earlier history (200-row window). Title → Reconnect / resync returns to latest.") }
     }
     fun rpc(type: String, fields: JsonObject = buildJsonObject {}, attachments: List<String> = emptyList()): Boolean {
         return try {

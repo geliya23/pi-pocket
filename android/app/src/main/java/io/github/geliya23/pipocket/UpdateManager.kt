@@ -85,8 +85,12 @@ class UpdateManager(private val context: Context, private val client: OkHttpClie
                     }
                     prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
                 }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { fail(e) }
-            finally { mutable.value = state.value.copy(checking = false) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                // A partial/corrupt cache must not trap future checks behind repeated 304s.
+                prefs.edit().remove("etag").apply()
+                fail(e)
+            }
+            finally { mutable.value = state.value.copy(checking = false); activeCall = null }
         }
     }
     private fun fetch(url: String, max: Int): ByteArray = follow(url) { response -> PocketApi.readBounded(response, max) }
@@ -111,7 +115,7 @@ class UpdateManager(private val context: Context, private val client: OkHttpClie
     fun download() {
         val m = manifest ?: return
         val a = asset ?: return
-        if (download?.isActive == true) return
+        if (download?.isActive == true || state.value.checking) return
         download = scope.launch {
             mutable.value = state.value.copy(downloading = true, ready = false, progress = 0, message = "Downloading verified ${m.version}…")
             try {

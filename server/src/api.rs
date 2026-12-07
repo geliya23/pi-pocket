@@ -8,7 +8,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 
 #[derive(Clone)]
-pub struct App { pub manager: Arc<Manager>, pub config: Arc<Config>, pub secrets: Secrets, pub updater: Arc<Updater> }
+pub struct App { pub manager: Arc<Manager>, pub config: Arc<Config>, pub secrets: Secrets, pub updater: Arc<Updater>, pub uploads: Arc<tokio::sync::Mutex<()>>, pub viewers: Arc<tokio::sync::Semaphore> }
 pub struct ApiError(StatusCode, &'static str, String);
 impl IntoResponse for ApiError { fn into_response(self) -> Response { (self.0,Json(json!({"error":{"code":self.1,"message":self.2}}))).into_response() } }
 fn bad(message: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST,"invalid_request",message.into()) }
@@ -63,11 +63,17 @@ async fn create_session(State(app):State<App>,Json(create):Json<Create>) -> Resu
     Ok(Json(json!({"sessionId":active.id,"projectId":active.project})))
 }
 async fn history(State(app):State<App>,Path(id):Path<String>,Query(page):Query<Page>) -> Result<Json<Value>,ApiError> {
-    let session=storage::locate(&app.config,&id).await.map_err(|_|internal())?.ok_or_else(||ApiError(StatusCode::NOT_FOUND,"not_found","Unknown session".into()))?;
-    let seq=app.manager.active.lock().await.as_ref().filter(|a|a.id==id).map(|a|a.seq.load(Ordering::SeqCst)).unwrap_or(0);
+    let active=app.manager.active.lock().await.clone().filter(|a|a.id==id);
+    let seq=active.as_ref().map(|a|a.seq.load(Ordering::SeqCst)).unwrap_or(0);
+    let session=match storage::locate(&app.config,&id).await.map_err(|_|internal())? {
+        Some(session)=>session,
+        None if active.is_some()=>return Ok(Json(json!({"items":[],"nextCursor":null,"seq":seq}))),
+        None=>return Err(ApiError(StatusCode::NOT_FOUND,"not_found","Unknown session".into()))
+    };
     storage::history(&session.path,page.before.as_deref(),page.limit.unwrap_or(50).clamp(1,100),seq).await.map(Json).map_err(bridge_error)
 }
 async fn attachment(State(app):State<App>,headers:HeaderMap,body:Body) -> Result<Json<Value>,ApiError> {
+    let _upload=app.uploads.try_lock().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"upload_busy","An upload is already in progress".into()))?;
     let mime=headers.get("content-type").and_then(|h|h.to_str().ok()).unwrap_or("").to_string();
     if !matches!(mime.as_str(),"image/jpeg"|"image/png"|"image/webp") {return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE,"image_required","Only JPEG, PNG and WebP are allowed".into()));}
     if headers.get("content-length").and_then(|h|h.to_str().ok()).and_then(|s|s.parse::<u64>().ok()).is_some_and(|n|n>MAX_IMAGE as u64) {return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"image_too_large","Image limit is 4 MiB".into()));}
@@ -107,6 +113,7 @@ async fn attachment(State(app):State<App>,headers:HeaderMap,body:Body) -> Result
 #[serde(rename_all="camelCase")]
 struct Events { session_id:String, since:Option<u64> }
 async fn events(State(app):State<App>,Query(query):Query<Events>,ws:WebSocketUpgrade) -> Result<Response,ApiError> {
+    let permit=app.viewers.clone().try_acquire_owned().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"viewers_full","Maximum four event viewers".into()))?;
     let existing=app.manager.active.lock().await.clone().filter(|a|a.id==query.session_id && !a.exited.load(Ordering::SeqCst));
     let active=match existing {
         Some(active)=>active,
@@ -115,7 +122,7 @@ async fn events(State(app):State<App>,Query(query):Query<Events>,ws:WebSocketUpg
             app.manager.open(&session.project,Some(&session.id)).await.map_err(bridge_error)?
         }
     };
-    Ok(ws.max_message_size(256*1024).max_frame_size(256*1024).on_upgrade(move |socket| websocket(socket,app,active,query.since)))
+    Ok(ws.max_message_size(256*1024).max_frame_size(256*1024).on_upgrade(move |socket| async move {let _permit=permit;websocket(socket,app,active,query.since).await;}))
 }
 struct Viewer(Arc<Active>);
 impl Drop for Viewer {fn drop(&mut self){self.0.viewers.fetch_sub(1,Ordering::SeqCst);}}

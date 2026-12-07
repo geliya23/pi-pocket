@@ -10,7 +10,7 @@ const REPLAY_COUNT: usize = 256;
 struct Replay { entries: VecDeque<(u64, usize, Arc<Value>)>, bytes: usize }
 pub struct Active {
     pub id: String, pub project: String,
-    pub seq: AtomicU64, pub settled: AtomicBool, pub exited: AtomicBool, pub viewers: AtomicUsize,
+    pub seq: AtomicU64, pub settled: AtomicBool, pub exited: AtomicBool, pub startup_ready: AtomicBool, pub viewers: AtomicUsize,
     pub touched: Mutex<Instant>,
     pub live: broadcast::Sender<Arc<Value>>,
     replay: Mutex<Replay>,
@@ -46,7 +46,7 @@ impl Manager {
     }
     pub async fn probe(self: &Arc<Self>) -> bool {
         if let Some(active) = self.active.lock().await.clone() {
-            if !active.exited.load(Ordering::SeqCst) { return true; }
+            if !active.exited.load(Ordering::SeqCst) { return active.startup_ready.load(Ordering::SeqCst); }
         }
         let Some(project) = self.config.projects.first() else { return false; };
         self.open_kind(&project.id, None, true).await.is_ok()
@@ -79,11 +79,11 @@ impl Manager {
         let stdout = child.stdout.take().ok_or("Pi stdout unavailable")?;
         let stderr = child.stderr.take().ok_or("Pi stderr unavailable")?;
         let (tx, rx) = mpsc::channel(8);
-        let (live, _) = broadcast::channel(32);
+        let (live, _) = broadcast::channel(8);
         let (stop, mut stopping) = oneshot::channel();
         let journal_path = self.config.state_dir.join("sessions").join(format!("{id}.events"));
         let _ = tokio::fs::remove_file(&journal_path).await;
-        let active = Arc::new(Active { id, project:project.into(), seq:AtomicU64::new(0), settled:AtomicBool::new(false), exited:AtomicBool::new(false), viewers:AtomicUsize::new(0), touched:Mutex::new(Instant::now()), live, replay:Mutex::new(Replay::default()), pending_work:Mutex::new(HashSet::new()), tx, stop:Mutex::new(Some(stop)), journal:Mutex::new(Journal { path:journal_path, bytes:0 }) });
+        let active = Arc::new(Active { id, project:project.into(), seq:AtomicU64::new(0), settled:AtomicBool::new(false), exited:AtomicBool::new(false), startup_ready:AtomicBool::new(false), viewers:AtomicUsize::new(0), touched:Mutex::new(Instant::now()), live, replay:Mutex::new(Replay::default()), pending_work:Mutex::new(HashSet::new()), tx, stop:Mutex::new(Some(stop)), journal:Mutex::new(Journal { path:journal_path, bytes:0 }) });
         *self.active.lock().await = Some(active.clone());
         let writer_active = active.clone(); let config = self.config.clone();
         tokio::spawn(async move { write_loop(stdin, rx, &config, &writer_active).await; });
@@ -109,7 +109,7 @@ impl Manager {
         });
         active.tx.send(Outgoing { id:startup_id, record:json!({"type":"get_state"}), attachments:vec![] }).await.map_err(|_| "Pi writer unavailable")?;
         match tokio::time::timeout(std::time::Duration::from_secs(30), ready_rx).await {
-            Ok(Ok(true)) => Ok(active),
+            Ok(Ok(true)) => { active.startup_ready.store(true, Ordering::SeqCst); Ok(active) },
             _ => {
                 // A startup handshake failure has never accepted client work, so stopping is safe.
                 if let Some(stop) = active.stop.lock().await.take() { let _ = stop.send(()); }
@@ -120,6 +120,7 @@ impl Manager {
     pub async fn send_command(&self, active: &Active, id: String, record: Value, attachments: Vec<String>) -> Result<()> {
         let _guard = self.switch.lock().await;
         if self.draining.load(Ordering::SeqCst) { return Err("busy: service is draining".into()); }
+        if self.active.lock().await.as_ref().is_none_or(|current| current.id != active.id || !current.startup_ready.load(Ordering::SeqCst)) { return Err("session is no longer active".into()); }
         active.command(&self.config, id, record, attachments).await
     }
     pub async fn quiesce(&self) -> bool {
@@ -195,14 +196,26 @@ impl Active {
         if total > MAX_IMAGE as u64 { return Err("combined attachments exceed 4 MiB".into()); }
         object.remove("attachmentIds"); object.remove("sessionId"); object.remove("images"); object.remove("id");
         let permit = self.tx.try_reserve().map_err(|_| "RPC queue full; acceptance is not implied")?;
-        if work { self.settled.store(false, Ordering::SeqCst); }
+        if work {
+            let mut pending = self.pending_work.lock().await;
+            if pending.len() >= 64 || !pending.insert(id.clone()) { return Err("too many pending work commands or duplicate id".into()); }
+            self.settled.store(false, Ordering::SeqCst);
+        }
         *self.touched.lock().await = Instant::now();
         permit.send(Outgoing { id, record, attachments });
         Ok(())
     }
 }
 async fn write_loop(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::Receiver<Outgoing>, config: &Config, active: &Active) {
-    while let Some(mut item) = rx.recv().await {
+    loop {
+        let next = tokio::select! {
+            item = rx.recv() => item,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                if active.exited.load(Ordering::SeqCst) { break; }
+                continue;
+            }
+        };
+        let Some(mut item) = next else { break; };
         let result: Result<()> = async {
             let mut images = Vec::new();
             for id in &item.attachments {
@@ -218,6 +231,7 @@ async fn write_loop(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::Receive
             Ok(())
         }.await;
         if result.is_err() {
+            active.pending_work.lock().await.remove(&item.id);
             active.emit(json!({"type":"rpc","record":{"type":"response","command":item.record["type"],"id":item.id,"success":false,"error":"bridge could not write command; acceptance is uncertain"}})).await;
             // A get_state response resolves uncertain lifecycle state, not a retry of client work.
             let probe = json!({"type":"get_state","id":format!("bridge-state-{}",uuid::Uuid::new_v4())});
@@ -235,9 +249,15 @@ async fn read_loop(stdout: tokio::process::ChildStdout, active: &Active, startup
             Ok(Frame::Data(raw)) => {
                 let Ok(record) = serde_json::from_slice::<Value>(&raw) else { active.emit(json!({"type":"resync_required"})).await; continue; };
                 let kind = record.get("type").and_then(Value::as_str).unwrap_or("");
-                if kind == "agent_settled" { active.settled.store(true, Ordering::SeqCst); *active.touched.lock().await = Instant::now(); }
+                if kind == "agent_settled" {
+                    let pending = active.pending_work.lock().await;
+                    if pending.is_empty() { active.settled.store(true, Ordering::SeqCst); *active.touched.lock().await = Instant::now(); }
+                }
                 if matches!(kind, "agent_start"|"turn_start"|"auto_compaction_start"|"auto_retry_start") { active.settled.store(false, Ordering::SeqCst); }
                 let id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                if kind == "response" && active.pending_work.lock().await.remove(id) && record.get("success").and_then(Value::as_bool) == Some(false) {
+                    let _ = active.tx.try_send(Outgoing { id:format!("bridge-state-{}",uuid::Uuid::new_v4()), record:json!({"type":"get_state"}), attachments:vec![] });
+                }
                 if kind == "response" && (id == startup || id.starts_with("bridge-state-")) {
                     let ok = record.get("success").and_then(Value::as_bool) == Some(true);
                     if ok {
@@ -247,7 +267,8 @@ async fn read_loop(stdout: tokio::process::ChildStdout, active: &Active, startup
                             && state["pendingMessageCount"].as_u64().unwrap_or(0) == 0
                             && state["steeringMessages"].as_array().is_none_or(|a|a.is_empty())
                             && state["followUpMessages"].as_array().is_none_or(|a|a.is_empty());
-                        active.settled.store(settled, Ordering::SeqCst);
+                        let pending = active.pending_work.lock().await;
+                        active.settled.store(settled && pending.is_empty(), Ordering::SeqCst);
                     }
                     if id == startup { if let Some(tx) = ready.take() { let _ = tx.send(ok); } }
                     continue;

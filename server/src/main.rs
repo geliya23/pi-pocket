@@ -27,6 +27,8 @@ enum UpdateCommand {
 }
 #[tokio::main(flavor="current_thread")]
 async fn main() {
+    // Explicit portable ring provider: no OpenSSL and no aws-lc native build dependency.
+    #[allow(deprecated)]
     let _=rustls::crypto::ring::default_provider().install_default();
     let cli=Cli::parse();
     if run(cli).await.is_err() {
@@ -65,7 +67,8 @@ async fn serve(path:PathBuf) -> Result<()> {
     fs2::FileExt::try_lock_exclusive(&service_lock).map_err(|_|"another main service is running")?;
     let manager=rpc::Manager::new(config.clone()).await?;
     let updater=update::Updater::new(config.clone(),secrets.clone(),path,manager.pi_version.clone())?;
-    let app=api::router(api::App{manager:manager.clone(),config:config.clone(),secrets:secrets.clone(),updater});
+    updater.reconcile_gate().await?;
+    let app=api::router(api::App{manager:manager.clone(),config:config.clone(),secrets:secrets.clone(),updater,uploads:Arc::new(tokio::sync::Mutex::new(())),viewers:Arc::new(tokio::sync::Semaphore::new(4))});
     let idle=manager.clone(); tokio::spawn(async move {let mut interval=tokio::time::interval(Duration::from_secs(1));loop {interval.tick().await;idle.idle_tick().await;}});
     let control=manager.clone(); tokio::spawn(async move {let _=update::control_server(control,secrets).await;});
     let address:std::net::SocketAddr=config.bind.parse()?;

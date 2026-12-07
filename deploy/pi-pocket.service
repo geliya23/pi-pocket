@@ -1,0 +1,28 @@
+[Unit]
+Description=Pi Pocket authenticated native RPC bridge
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/root/dsh-workspace
+Environment=HOME=/root
+Environment=PATH=/root/dsh-workspace/.tools/bin:/root/dsh-workspace/.tools/node24/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/pi-pocket/current/pi-pocket-server serve --config /etc/pi-pocket/config.json
+Restart=on-failure
+RestartSec=5
+# A live agent must drain; never force-kill its task during a normal restart.
+TimeoutStopSec=infinity
+KillMode=process
+UMask=0077
+LimitNOFILE=4096
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pi-pocket
+
+[Install]
+WantedBy=multi-user.target

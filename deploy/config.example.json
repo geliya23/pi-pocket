@@ -1,0 +1,13 @@
+{
+  "bind": "0.0.0.0:443",
+  "piCommand": "/root/dsh-workspace/.tools/bin/pi",
+  "tokenFile": "/etc/pi-pocket/connection-token",
+  "adminTokenFile": "/etc/pi-pocket/admin-token",
+  "stateDir": "/var/lib/pi-pocket",
+  "projects": [{"id":"workspace","name":"Workspace","path":"/root/dsh-workspace"}],
+  "idleTimeoutSeconds": 300,
+  "tlsCertFile": "/etc/pi-pocket/tls/cert.pem",
+  "tlsKeyFile": "/etc/pi-pocket/tls/key.pem",
+  "updatePublicKeyFile": "/etc/pi-pocket/release-public-key.pem",
+  "updateServiceName": "pi-pocket-update.service"
+}

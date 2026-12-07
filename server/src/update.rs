@@ -8,6 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{fs::{File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command};
 
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;
+
 const REPOSITORY: &str = "geliya23/pi-pocket";
 const PLATFORM: &str = "linux-x86_64-musl";
 const EMBEDDED_KEY: &str = include_str!("../../release-public-key.pem");
@@ -50,6 +54,13 @@ impl Updater {
             })).build()?;
         Ok(Arc::new(Self { config, secrets, config_path, client, pi_version }))
     }
+    pub async fn reconcile_gate(&self) -> Result<()> {
+        let state=self.state().await?;
+        if !matches!(state.state.as_str(),"waitingForIdle"|"applying") {
+            match tokio::fs::remove_file(self.dir().join("block-work")).await {Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.into())}
+        }
+        Ok(())
+    }
     fn dir(&self) -> PathBuf { self.config.state_dir.join("updates") }
     fn lock(&self) -> Result<Lock> {
         let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(self.dir().join("lock"))?;
@@ -70,7 +81,9 @@ impl Updater {
     }
     pub async fn report(&self) -> Result<Value> {
         let saved = match tokio::fs::read(self.dir().join("report.json")).await { Ok(raw) if raw.len() <= 65536 => serde_json::from_slice::<Value>(&raw).ok(), _ => None };
-        Ok(saved.unwrap_or_else(||json!({"currentVersion":VERSION,"availableVersion":null,"releaseUrl":"https://github.com/geliya23/pi-pocket/releases","compatible":false,"notes":"No signed release checked"})))
+        let mut report=saved.unwrap_or_else(||json!({"currentVersion":VERSION,"availableVersion":null,"releaseUrl":"https://github.com/geliya23/pi-pocket/releases","compatible":false,"notes":"No signed release checked"}));
+        report["currentVersion"]=json!(VERSION);
+        Ok(report)
     }
     pub async fn check(&self) -> Result<State> {
         let _lock = self.lock()?;
@@ -183,6 +196,7 @@ impl Updater {
         if state.state != "downloaded" || state.target_version.as_deref() != Some(version) { return Err("version is not downloaded".into()); }
         let manifest = self.staged().await?; self.validate(&manifest,true)?;
         if manifest.version != version { return Err("staged version mismatch".into()); }
+        let _=tokio::fs::remove_file(self.dir().join("cancel")).await;
         atomic_bytes(&self.dir().join("block-work"),b"update requested\n").await?;
         self.set("waitingForIdle",Some(version),Some("Waiting for the active task to fully settle")).await?;
         // systemd owns the execution process; this command returns before main-service restart.
@@ -279,7 +293,7 @@ impl Updater {
             stream.write_all(&data).await?;
             let mut raw = Vec::new();
             tokio::time::timeout(Duration::from_secs(40),stream.take(16384).read_to_end(&mut raw)).await??;
-            return Ok(serde_json::from_slice(&raw)?);
+            Ok(serde_json::from_slice(&raw)?)
         }
         #[cfg(not(unix))] { let _ = operation; Err("updater requires Linux".into()) }
     }

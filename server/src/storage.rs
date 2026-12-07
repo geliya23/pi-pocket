@@ -28,22 +28,6 @@ fn filename_id(path: &Path) -> Option<String> {
     let candidate = if name.len() >= 36 { &name[name.len()-36..] } else { return None; };
     uuid::Uuid::parse_str(candidate).ok().map(|id| id.to_string())
 }
-pub async fn files(config: &Config, project: &str) -> Result<Vec<SessionFile>> {
-    let mut output = Vec::new();
-    let directory = config.sessions_dir(project);
-    let mut entries = match tokio::fs::read_dir(directory).await { Ok(d) => d, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(output), Err(e) => return Err(e.into()) };
-    while let Some(entry) = entries.next_entry().await? {
-        if !entry.file_type().await?.is_file() || entry.path().extension().and_then(|s| s.to_str()) != Some("jsonl") { continue; }
-        let Some(id) = filename_id(&entry.path()) else { continue; };
-        let meta = entry.metadata().await?;
-        let updated: chrono::DateTime<chrono::Utc> = meta.modified()?.into();
-        let item = SessionFile { id, project: project.into(), path: entry.path(), name: entry.file_name().to_string_lossy().into_owned(), updated: updated.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) };
-        output.push(item);
-        // A bounded sorted index; callers page using a streaming scan instead of retaining all files.
-        if output.len() >= 256 { return Err("session index limit reached; use paged_sessions".into()); }
-    }
-    Ok(output)
-}
 pub async fn locate(config: &Config, id: &str) -> Result<Option<SessionFile>> {
     if uuid::Uuid::parse_str(id).is_err() { return Ok(None); }
     for project in &config.projects {
