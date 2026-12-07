@@ -85,6 +85,9 @@ object EventReducer {
                 upsert(ChatRow(id, r.text("toolName").ifBlank { previous?.role ?: "tool" }, detail.ifBlank { previous?.text.orEmpty() }, true, r.text("type") != "tool_execution_end"))
             }
         }
+        // Bridge authority includes queued work/compaction; native settled alone may precede
+        // the final queued response. Older v1 servers omit this optional envelope field.
+        (event["settled"] as? JsonPrimitive)?.booleanOrNull?.let { busy = !it }
         return base.copy(rows = bounded(rows), busy = busy)
     }
 }

@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
                     binding.stop.isEnabled = state.connected && state.conversation.busy
                     binding.attach.isEnabled = state.sessionId.isNotBlank() && !state.uploading
                     binding.history.isEnabled = state.historyCursor != null
-                    binding.attachments.text = if (state.uploading) "Resizing / uploading image…" else if (state.attachments.isNotEmpty()) "${state.attachments.size} image(s) attached · tap to remove" else ""
+                    binding.attachments.text = if (state.uploading) "Resizing / uploading image…" else if (state.attachments.isNotEmpty()) "${state.attachments.size} image(s) · ${(state.attachments.sumOf { it.size } + 1023) / 1024} / 4096 KiB · tap to remove" else ""
                 }
             }
         }

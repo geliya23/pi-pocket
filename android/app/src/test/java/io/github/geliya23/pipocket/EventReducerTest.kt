@@ -56,6 +56,16 @@ class EventReducerTest {
         assertTrue(state.resync); assertEquals(40L, state.seq)
         assertTrue(EventReducer.reduce(state, parseObject("""{"type":"process_exited","seq":41,"code":1}""")).exited)
     }
+    @Test fun bridgeSettledAuthorityOverridesNativeEventAndFinalResponse() {
+        var state = EventReducer.reduce(Conversation(busy = true), parseObject("""{"type":"rpc","seq":1,"settled":false,"record":{"type":"agent_settled"}}"""))
+        assertTrue("Queued work remains busy despite native settled", state.busy)
+        state = EventReducer.reduce(state, parseObject("""{"type":"rpc","seq":2,"settled":true,"record":{"type":"response","command":"prompt","success":true}}"""))
+        assertFalse("Final queued response can establish authoritative idle", state.busy)
+        state = EventReducer.reduce(state, parseObject("""{"type":"rpc","seq":3,"settled":false,"record":{"type":"future_event"}}"""))
+        assertTrue(state.busy)
+        state = EventReducer.reduce(state, event(4, """{"type":"agent_settled"}"""))
+        assertFalse("Older servers retain native settled fallback", state.busy)
+    }
     @Test fun ignoresUnknownFutureFieldsAndTypes() {
         val state = EventReducer.reduce(Conversation(), parseObject("""{"type":"rpc","seq":1,"newField":{},"record":{"type":"future_event"}}"""))
         assertEquals(1L, state.seq); assertTrue(state.rows.isEmpty())

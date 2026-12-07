@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
     val status: String = "Configure a host to begin", val conversation: Conversation = Conversation(),
     val projects: List<JsonObject> = emptyList(), val sessions: List<JsonObject> = emptyList(),
     val sessionId: String = "", val projectId: String = "", val connected: Boolean = false,
-    val attachments: List<String> = emptyList(), val uploading: Boolean = false,
+    val attachments: List<PendingImage> = emptyList(), val uploading: Boolean = false,
     val models: List<JsonObject> = emptyList(), val model: String = "", val historyCursor: String? = null,
     val sessionCursor: String? = null, val pendingCount: Int = 0
 )
@@ -142,13 +142,18 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     fun send(text: String, type: String): Boolean {
         if (text.isBlank()) return false
         if (state.value.attachments.isNotEmpty() && type != "prompt") { error(IllegalArgumentException("Images are supported on prompt only")); return false }
-        if (!rpc(type, buildJsonObject { put("message", text) }, state.value.attachments)) return false
+        try {
+            check(!state.value.uploading) { "Wait for the image upload before sending" }
+            AttachmentBudget.validate(state.value.attachments.map { it.size })
+        } catch (e: Exception) { error(e); return false }
+        if (!rpc(type, buildJsonObject { put("message", text) }, state.value.attachments.map { it.id })) return false
         change { it.copy(attachments = emptyList(), status = "Sent; awaiting acknowledgement. Do not retry unless confirmed absent.") }
         return true
     }
     fun attach(uri: Uri) = run {
         check(!state.value.uploading) { "Wait for image upload" }
-        check(state.value.attachments.size < 4) { "At most four images per prompt" }
+        check(state.value.attachments.size < AttachmentBudget.MAX_IMAGES) { "At most four images per prompt" }
+        val epoch = sessionEpoch
         change { it.copy(uploading = true) }
         try {
             val bytes = withContext(Dispatchers.IO) {
@@ -161,8 +166,15 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 val bitmap = resolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: error("Image decode failed")
                 try { val out = java.io.ByteArrayOutputStream(); bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out); require(out.size() <= 4 * 1024 * 1024) { "Image remains larger than 4 MiB" }; out.toByteArray() } finally { bitmap.recycle() }
             }
+            check(epoch == sessionEpoch) { "Session changed; image was not attached" }
+            // Reject before upload, then validate server-reported stored bytes and again at send.
+            AttachmentBudget.validate(state.value.attachments.map { it.size } + bytes.size.toLong())
             val attachment = api.upload(bytes)
-            change { it.copy(attachments = it.attachments + attachment.text("id"), status = "Image uploaded") }
+            check(epoch == sessionEpoch) { "Session changed; uploaded image was not attached" }
+            require(attachment.long("size") == bytes.size.toLong() && attachment.text("id").isNotBlank()) { "Server image metadata mismatch" }
+            val image = PendingImage(attachment.text("id"), attachment.long("size"))
+            AttachmentBudget.validate(state.value.attachments.map { it.size } + image.size)
+            change { it.copy(attachments = it.attachments + image, status = "Image uploaded; combined prompt budget 4 MiB") }
         } finally { change { it.copy(uploading = false) } }
     }
     fun clearAttachments() { change { it.copy(attachments = emptyList()) } }

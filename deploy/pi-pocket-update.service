@@ -11,6 +11,8 @@ WorkingDirectory=/root/dsh-workspace
 Environment=HOME=/root
 Environment=PATH=/root/dsh-workspace/.tools/bin:/root/dsh-workspace/.tools/node24/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/opt/pi-pocket/current/pi-pocket-server update execute --config /etc/pi-pocket/config.json
+Restart=on-failure
+RestartSec=15
 TimeoutStartSec=infinity
 TimeoutStopSec=infinity
 KillMode=process
@@ -18,3 +20,6 @@ UMask=0077
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=pi-pocket-update
+
+[Install]
+WantedBy=multi-user.target

@@ -8,13 +8,21 @@ const [base, tokenPath, adminPath] = process.argv.slice(2);
 if (!base || !tokenPath) throw Error('base URL and private connection-token file required');
 const token = (await readFile(tokenPath, 'utf8')).trim();
 const admin = adminPath ? (await readFile(adminPath, 'utf8')).trim() : null;
+// Optional direct-origin diagnostic still validates the original hostname and CA.
+const connect = process.env.SMOKE_CONNECT_IP ? {lookup: (_host,_options,callback)=>callback(null,[{address:process.env.SMOKE_CONNECT_IP,family:4}])} : {};
 async function request(path, {method='GET',body,credential=token,expected=200}={}) {
-  const response = await fetch(base + path, {method, headers: {'Authorization':`Bearer ${credential}`,...(body ? {'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(45000)});
-  if (response.status !== expected) throw Error(`${method} ${path}: HTTP ${response.status}, expected ${expected}`);
-  return response.json();
+  const url = new URL(path,base);
+  const payload=body?JSON.stringify(body):undefined;
+  return new Promise((resolve,reject)=>{
+    const req=(url.protocol==='https:'?https:http).request(url,{...connect,method,timeout:45000,headers:{'Authorization':`Bearer ${credential}`,...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},response=>{
+      if(response.statusCode!==expected){response.resume();return reject(Error(`${method} ${path}: HTTP ${response.statusCode}, expected ${expected}`));}
+      let raw='';response.setEncoding('utf8');response.on('data',data=>{raw+=data;if(raw.length>2*1024*1024)req.destroy(Error('oversized HTTP response'));});
+      response.on('end',()=>{try{resolve(JSON.parse(raw));}catch(e){reject(e);}});
+    });
+    req.on('timeout',()=>req.destroy(Error('HTTP timeout')));req.on('error',reject);req.end(payload);
+  });
 }
-const health = await fetch(base+'/health',{signal:AbortSignal.timeout(10000)});
-if (health.status !== 200 || (await health.json()).status !== 'ok') throw Error('health failed');
+if ((await request('/health')).status !== 'ok') throw Error('health failed');
 await request('/api/v1/info',{credential:'invalid',expected:401});
 const info = await request('/api/v1/info');
 if (info.protocolVersion !== 1 || info.piVersion !== '1.8.0') throw Error('unexpected info/protocol/Pi');
@@ -60,7 +68,7 @@ const result = await new Promise((resolve,reject)=>{
       if(hello&&state&&models)return finish();
     }
   }
-  const req=transport.request(target,{headers:{Authorization:`Bearer ${token}`,Connection:'Upgrade',Upgrade:'websocket','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':key}});
+  const req=transport.request(target,{...connect,headers:{Authorization:`Bearer ${token}`,Connection:'Upgrade',Upgrade:'websocket','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':key}});
   req.on('upgrade',(response,stream,head)=>{
     socket=stream;
     const expected=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
