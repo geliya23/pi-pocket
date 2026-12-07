@@ -1,0 +1,22 @@
+# Build outputs and developer state
+.gradle/
+**/build/
+**/target/
+local.properties
+.idea/
+*.iml
+.env
+.env.*
+!.env.example
+.DS_Store
+# Never commit signing materials, credentials, configuration or runtime data
+*.jks
+*.keystore
+*.p12
+*-private*.pem
+*.key
+secrets/
+state/
+config.json
+!config.example.json
+artifacts/
