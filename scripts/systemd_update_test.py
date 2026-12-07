@@ -46,7 +46,7 @@ def main():
             config = dict(bind='127.0.0.1:18789', piCommand=str(args.fixture.resolve()), tokenFile=str(temp / 'token'), adminTokenFile=str(temp / 'admin'), stateDir=str(temp / 'state'), projects=[dict(id='test', name='Disposable acceptance', path=str(temp))], idleTimeoutSeconds=2, updatePublicKeyFile=str(temp / 'test-public.pem'))
             config_path = temp / 'config.json'
             config_path.write_text(json.dumps(config))
-            base_unit = '[Unit]\nAfter=network.target\n[Service]\nType={kind}\nExecStart=/opt/pi-pocket/current/pi-pocket-server {command} --config {config}\nTimeoutStopSec=infinity\nKillMode=process\nUMask=0077\n'
+            base_unit = '[Unit]\nAfter=network.target\n[Service]\nType={kind}\nExecStart=/opt/pi-pocket/current/pi-pocket-server {command} --config {config}\nTimeoutStartSec=infinity\nTimeoutStopSec=infinity\nKillMode=process\nUMask=0077\n'
             for name, kind, command in [('pi-pocket.service', 'simple', 'serve'), ('pi-pocket-update.service', 'oneshot', 'update execute')]:
                 unit = pathlib.Path('/etc/systemd/system') / name
                 unit.write_text(base_unit.format(kind=kind, command=command, config=config_path))
@@ -102,6 +102,14 @@ def main():
             await_state('healthy')
             assert api('info')['serverVersion'] == '0.1.0'
             assert (root / 'current').resolve() == releases / '0.1.0'
+            # Terminal HTTP state can precede oneshot cleanup/process exit.
+            for _ in range(100):
+                if run('systemctl', 'show', '--property=ActiveState', '--value', 'pi-pocket-update.service').strip() == 'inactive':
+                    assert run('systemctl', 'show', '--property=ExecMainStatus', '--value', 'pi-pocket-update.service').strip() == '0'
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError('successful updater did not exit cleanly')
             print('PASS signed upgrade 0.0.9 -> 0.1.0, real systemd restart + Pi startup probe', flush=True)
             # A signed fixture passes --version but deliberately cannot serve. Test key only.
             broken = temp / 'broken-server'

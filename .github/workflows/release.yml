@@ -84,7 +84,8 @@ jobs:
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$SIGNER" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-certificate.txt"
+          set -o pipefail
+          "$SIGNER" verify --verbose --print-certs "$APK" 2>&1 | tee "$RUNNER_TEMP/apk-certificate.txt"
           EXPECTED=$(tr -d '\n' < android-signing-cert.sha256)
           grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED" "$RUNNER_TEMP/apk-certificate.txt"
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -n 1)
