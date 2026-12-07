@@ -90,9 +90,18 @@ async fn auth(State(app): State<App>, request: Request, next: Next) -> Response 
     let response = next.run(request).await;
     let status = response.status();
     if (status.is_client_error() || status.is_server_error())
-        && !response.headers().get("content-type").and_then(|h| h.to_str().ok()).is_some_and(|mime| mime.starts_with("application/json"))
+        && !response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|mime| mime.starts_with("application/json"))
     {
-        return ApiError(status, "invalid_request", "Request was rejected by the HTTP protocol validator".into()).into_response();
+        return ApiError(
+            status,
+            "invalid_request",
+            "Request was rejected by the HTTP protocol validator".into(),
+        )
+        .into_response();
     }
     response
 }

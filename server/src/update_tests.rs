@@ -136,13 +136,39 @@ fn release_urls_semver_and_rollback_paths_are_fixed() {
 #[tokio::test]
 async fn execute_without_confirmed_pending_work_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
-    tokio::fs::create_dir(dir.path().join("updates")).await.unwrap();
+    tokio::fs::create_dir(dir.path().join("updates"))
+        .await
+        .unwrap();
     let config: Config = serde_json::from_value(json!({
         "tokenFile":"unused", "adminTokenFile":"unused", "stateDir":dir.path(), "projects":[]
-    })).unwrap();
-    let updater = Updater::new(Arc::new(config), Secrets { token: "test-token".into(), admin: "test-admin".into() }, dir.path().join("unused-config"), "1.8.0".into()).unwrap();
-    for state in ["idle", "available", "downloading", "downloaded", "success", "rolledBack", "failed", "cancelled"] {
-        atomic_json(&dir.path().join("updates/state.json"), &json!({"state":state,"updatedAt":"test"})).await.unwrap();
+    }))
+    .unwrap();
+    let updater = Updater::new(
+        Arc::new(config),
+        Secrets {
+            token: "test-token".into(),
+            admin: "test-admin".into(),
+        },
+        dir.path().join("unused-config"),
+        "1.8.0".into(),
+    )
+    .unwrap();
+    for state in [
+        "idle",
+        "available",
+        "downloading",
+        "downloaded",
+        "success",
+        "rolledBack",
+        "failed",
+        "cancelled",
+    ] {
+        atomic_json(
+            &dir.path().join("updates/state.json"),
+            &json!({"state":state,"updatedAt":"test"}),
+        )
+        .await
+        .unwrap();
         updater.execute().await.unwrap();
         assert_eq!(updater.state().await.unwrap().state, state);
     }

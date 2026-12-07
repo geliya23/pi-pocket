@@ -355,7 +355,9 @@ impl Active {
             match reserve_sequence(&self.sequence_path, current).await {
                 Ok(reserved) => self.sequence_reserved.store(reserved, Ordering::SeqCst),
                 Err(_) => {
-                    let _ = self.live.send(Arc::new(json!({"type":"resync_required","sessionId":self.id,"seq":current})));
+                    let _ = self.live.send(Arc::new(
+                        json!({"type":"resync_required","sessionId":self.id,"seq":current}),
+                    ));
                     return;
                 }
             }
@@ -614,8 +616,10 @@ async fn read_loop(
                     let removed = pending.remove(id);
                     // A settlement seen before this acceptance could belong to older work.
                     // Resolve that ambiguity through a correlated state read, never a brief idle gap.
-                    if removed && (pending.is_empty() && active.observed_settled.load(Ordering::SeqCst)
-                        || record.get("success").and_then(Value::as_bool) == Some(false)) {
+                    if removed
+                        && (pending.is_empty() && active.observed_settled.load(Ordering::SeqCst)
+                            || record.get("success").and_then(Value::as_bool) == Some(false))
+                    {
                         let _ = active.tx.try_send(Outgoing {
                             id: format!("bridge-state-{}", uuid::Uuid::new_v4()),
                             record: json!({"type":"get_state"}),
@@ -649,7 +653,6 @@ async fn read_loop(
                         continue;
                     }
                     // Recovery state is observable with the authoritative outer settled flag.
-
                 }
                 active.emit(json!({"type":"rpc","record":record})).await;
             }
@@ -657,9 +660,24 @@ async fn read_loop(
     }
 }
 async fn reserve_sequence(path: &std::path::Path, current: u64) -> Result<u64> {
-    let reserved = current.checked_add(SEQUENCE_BLOCK).filter(|value| *value <= MAX_SEQUENCE).ok_or("sequence space exhausted")?;
+    let reserved = current
+        .checked_add(SEQUENCE_BLOCK)
+        .filter(|value| *value <= MAX_SEQUENCE)
+        .ok_or("sequence space exhausted")?;
     crate::update::atomic_bytes(path, reserved.to_string().as_bytes()).await?;
     Ok(reserved)
+}
+
+pub fn image_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -674,21 +692,39 @@ mod tests {
         let (live, mut receiver) = broadcast::channel(64);
         let (tx, _rx) = mpsc::channel(8);
         let active = Arc::new(Active {
-            id: "session".into(), project: "test".into(), seq: AtomicU64::new(0),
-            settled: AtomicBool::new(true), observed_settled: AtomicBool::new(true),
-            sequence_path: sequence_path.clone(), sequence_reserved: AtomicU64::new(reserved),
-            exited: AtomicBool::new(false), startup_ready: AtomicBool::new(true),
-            viewers: AtomicUsize::new(0), touched: Mutex::new(Instant::now()), live,
-            replay: Mutex::new(Replay::default()), pending_work: Mutex::new(HashSet::new()),
-            tx, stop: Mutex::new(None),
-            journal: Mutex::new(Journal { path: dir.path().join("bridge.events"), bytes: 0 }),
+            id: "session".into(),
+            project: "test".into(),
+            seq: AtomicU64::new(0),
+            settled: AtomicBool::new(true),
+            observed_settled: AtomicBool::new(true),
+            sequence_path: sequence_path.clone(),
+            sequence_reserved: AtomicU64::new(reserved),
+            exited: AtomicBool::new(false),
+            startup_ready: AtomicBool::new(true),
+            viewers: AtomicUsize::new(0),
+            touched: Mutex::new(Instant::now()),
+            live,
+            replay: Mutex::new(Replay::default()),
+            pending_work: Mutex::new(HashSet::new()),
+            tx,
+            stop: Mutex::new(None),
+            journal: Mutex::new(Journal {
+                path: dir.path().join("bridge.events"),
+                bytes: 0,
+            }),
         });
         let mut tasks = Vec::new();
         for i in 0..32 {
             let active = active.clone();
-            tasks.push(tokio::spawn(async move { active.emit(json!({"type":"rpc","record":{"type":"test","i":i}})).await; }));
+            tasks.push(tokio::spawn(async move {
+                active
+                    .emit(json!({"type":"rpc","record":{"type":"test","i":i}}))
+                    .await;
+            }));
         }
-        for task in tasks { task.await.unwrap(); }
+        for task in tasks {
+            task.await.unwrap();
+        }
         for expected in 1..=32 {
             let event = receiver.recv().await.unwrap();
             assert_eq!(event["seq"].as_u64(), Some(expected));
@@ -699,22 +735,19 @@ mod tests {
         for (index, event) in replay.iter().enumerate() {
             assert_eq!(event["seq"].as_u64(), Some(index as u64 + 1));
         }
-        let persisted: u64 = tokio::fs::read_to_string(&sequence_path).await.unwrap().parse().unwrap();
+        let persisted: u64 = tokio::fs::read_to_string(&sequence_path)
+            .await
+            .unwrap()
+            .parse()
+            .unwrap();
         assert_eq!(persisted, SEQUENCE_BLOCK);
         assert!(persisted > active.seq.load(Ordering::SeqCst));
-        assert_eq!(reserve_sequence(&sequence_path, persisted).await.unwrap(), 2 * SEQUENCE_BLOCK);
-        assert!(reserve_sequence(&sequence_path, MAX_SEQUENCE).await.is_err());
-    }
-}
-
-pub fn image_mime(data: &[u8]) -> Option<&'static str> {
-    if data.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
+        assert_eq!(
+            reserve_sequence(&sequence_path, persisted).await.unwrap(),
+            2 * SEQUENCE_BLOCK
+        );
+        assert!(reserve_sequence(&sequence_path, MAX_SEQUENCE)
+            .await
+            .is_err());
     }
 }
