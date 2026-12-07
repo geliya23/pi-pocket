@@ -171,7 +171,10 @@ async fn executing_updater_rejects_metadata_operations_without_mutation() {
         "1.8.0".into(),
     )
     .unwrap();
-    updater.set("downloaded", Some("0.2.0"), None).await.unwrap();
+    updater
+        .set("downloaded", Some("0.2.0"), None)
+        .await
+        .unwrap();
     tokio::fs::write(updates.join("manifest.json"), b"unchanged")
         .await
         .unwrap();
@@ -192,7 +195,9 @@ async fn executing_updater_rejects_metadata_operations_without_mutation() {
         before
     );
     assert_eq!(
-        tokio::fs::read(updates.join("manifest.json")).await.unwrap(),
+        tokio::fs::read(updates.join("manifest.json"))
+            .await
+            .unwrap(),
         b"unchanged"
     );
     assert!(!tokio::fs::try_exists(updates.join("block-work"))
