@@ -27,7 +27,11 @@ class VisualAcceptanceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device by lazy { UiDevice.getInstance(instrumentation) }
     private val targetContext: Context get() = instrumentation.targetContext
-    private val screenshots by lazy { File(targetContext.filesDir, "screenshots").apply { mkdirs() } }
+    // AGP pulls this directory before UTP uninstalls both APKs; app-private files would be lost.
+    private val screenshots by lazy {
+        val output = requireNotNull(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir"))
+        File(output, "screenshots").apply { check(mkdirs() || isDirectory) }
+    }
     private var scenario: ActivityScenario<MainActivity>? = null
 
     @Before fun prepare() {
