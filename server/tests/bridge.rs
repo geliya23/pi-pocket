@@ -234,6 +234,8 @@ async fn prompt_survives_disconnect_and_settles_before_idle() {
         .send()
         .await
         .unwrap()
+        .error_for_status()
+        .unwrap()
         .json()
         .await
         .unwrap();

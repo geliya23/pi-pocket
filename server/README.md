@@ -74,8 +74,11 @@ from a phone or a remote release.
   Native IDs, response fields and events are preserved. Every outer `rpc` envelope
   also carries the bridge's authoritative `settled` boolean; clients must not
   infer readiness from a native settlement event while work is awaiting acceptance.
-- LF framing has a 1 MiB cap and drains oversized lines; oversized/malformed
-  events trigger `resync_required`. Complete JSON lines are written through a
+- Native stdout LF framing has a 16 MiB cap and drains oversized lines. Native
+  image blocks are projected before replay/journal, and public events are capped
+  at 512 KiB UTF-8 bytes. Oversized records produce `bridge_incomplete` with the
+  authoritative lifecycle, not an automatic history-resync loop. Malformed JSON
+  triggers `resync_required`. Complete JSON lines are written through a
   bounded eight-command queue with backpressure; disconnected commands are
   never automatically retried.
 - Four concurrent WS viewers maximum. Eight broadcast slots, 256 events / 2 MiB
@@ -88,9 +91,17 @@ from a phone or a remote release.
   Sequence allocation and broadcast are serialized. Out-of-window/future
   reconnects require history/get_state resync; reservation failures explicitly
   send `resync_required` and close the viewer, never silently reuse a sequence.
-- Session listing scans directories with a bounded top-N index. History scans
-  JSONL incrementally, retaining at most 100 messages / 4 MiB and returning an
-  opaque byte-offset cursor. Oversized native lines cannot exhaust memory.
+- Session name/ID search uses query-bound cursors, 64 candidates, 4096 physical
+  directory entries and explicit partial-result reasons. History indexes up to
+  64 MiB / 100000 entries, follows ancestry through every entry type, and returns
+  at most 100 messages in a 1 MiB envelope. Active leaf and exact native session
+  identity are verified through correlated internal probes within a 5s request
+  deadline. Continuations require before+branchId and fail closed on change.
+- Returned JPEG/PNG/WebP blocks become authenticated opaque media refs, never
+  inline base64 in replay/history/journal. Separate private media storage has a
+  4 MiB object / 128-object / 64 MiB quota and 24h TTL, digest deduplication and
+  bounded owner metadata. GET media accepts only canonical UUIDs and the normal
+  connection bearer; it never proxies a URL or exposes a filesystem path.
 - Images accept streamed JPEG/PNG/WebP only, maximum 4 MiB and magic-byte MIME
   check. Filenames and IDs are generated UUIDs; `X-Filename` is not used as a
   filesystem path. Uploads are serialized, max 128 files / 64 MiB disk quota,

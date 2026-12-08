@@ -12,7 +12,10 @@ if '--version' in sys.argv:
     sys.exit(0)
 path = sys.argv[sys.argv.index('--session') + 1]
 lock = threading.Lock()
+history_lock = threading.Lock()
 working = False
+entries = []
+native_id = None
 
 def emit(value):
     with lock:
@@ -24,8 +27,14 @@ def run_task(record):
     time.sleep(0.3)
     emit({'type': 'agent_start'})
     emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': 'fixture answer'}})
-    with open(path, 'a') as stream:
-        stream.write(json.dumps({'type': 'message', 'id': str(uuid.uuid4()), 'timestamp': '2026-01-01T00:00:00Z', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'fixture answer'}]}}) + '\n')
+    with history_lock:
+        entry = {'type': 'message', 'id': str(uuid.uuid4()),
+                 'parentId': entries[-1]['id'] if entries else None,
+                 'timestamp': '2026-01-01T00:00:00Z',
+                 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'fixture answer'}]}}
+        with open(path, 'a') as stream:
+            stream.write(json.dumps(entry) + '\n')
+        entries.append(entry)
     emit({'type': 'agent_end'})
     # agent_end is deliberately NOT enough to permit idle shutdown/switch.
     time.sleep(0.4)
@@ -36,11 +45,26 @@ os.makedirs(os.path.dirname(path), exist_ok=True)
 if not os.path.exists(path):
     with open(path, 'w') as stream:
         stream.write(json.dumps({'type': 'session', 'id': str(uuid.uuid4()), 'version': 3}) + '\n')
+with open(path) as stream:
+    saved = [json.loads(line) for line in stream if line.strip()]
+native_id = saved[0]['id']
+entries = saved[1:]
 for line in sys.stdin:
     record = json.loads(line)
     kind = record['type']
     if kind == 'get_state':
         emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True, 'data': {'isStreaming': working, 'pendingMessageCount': 0}})
+    elif kind == 'get_session_stats':
+        with history_lock:
+            data = {'sessionFile': path, 'sessionId': native_id,
+                    'totalMessages': sum(e['type'] == 'message' for e in entries)}
+        emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True, 'data': data})
+    elif kind == 'get_entries':
+        with history_lock:
+            anchor = next((i for i, e in enumerate(entries) if e['id'] == record.get('since')), None)
+            data = {'entries': entries[anchor + 1:] if anchor is not None else entries[:],
+                    'leafId': entries[-1]['id'] if entries else None}
+        emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True, 'data': data})
     elif kind == 'extension_ui_response':
         # Protocol test double only: report exactly what reached stdin, not inference.
         emit({'type': 'fixture_ui_received', 'record': record})
