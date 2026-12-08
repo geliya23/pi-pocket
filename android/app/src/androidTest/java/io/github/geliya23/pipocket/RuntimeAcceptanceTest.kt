@@ -177,12 +177,141 @@ class RuntimeAcceptanceTest {
         }
     }
 
+    @Test fun fixtureStopClearsQueueBeforeAbortAndDoesNotAbortOnClearFailure() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val fixture = RuntimeFixture()
+        val server = MockWebServer().apply { dispatcher = fixture }
+        var scenario: ActivityScenario<MainActivity>? = null
+        lateinit var vm: PocketViewModel
+        context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE).edit().clear().commit()
+        server.start()
+        try {
+            SecureSettings(context).save(ConnectionConfig(server.url("/").toString().trimEnd('/'), "fixture-token"))
+            val launched = ActivityScenario.launch(MainActivity::class.java)
+            scenario = launched
+            launched.onActivity { vm = ViewModelProvider(it).get(PocketViewModel::class.java) }
+            awaitState(vm, "stop fixture project discovery") { it.serverReachable }
+            launched.onActivity { vm.selectSession("fixture") }
+            awaitState(vm, "stop fixture connected") { it.connected && it.model == "fixture-model" }
+
+            // Hold clear_queue's correlated response. Merely enqueueing it must never send abort.
+            launched.onActivity { vm.stop(clearQueued = true) }
+            val clear = fixture.controls.poll(8, TimeUnit.SECONDS)
+            assertNotNull("stop(true) must send clear_queue through PocketApi", clear)
+            assertEquals("clear_queue", clear!!.obj("record").text("type"))
+            assertNull("abort cannot precede successful clear_queue response", fixture.controls.poll(300, TimeUnit.MILLISECONDS))
+            fixture.resolveClear(success = true)
+            val abort = fixture.controls.poll(8, TimeUnit.SECONDS)
+            assertNotNull("Successful clear_queue must be followed by abort", abort)
+            assertEquals("abort", abort!!.obj("record").text("type"))
+            assertNotEquals("clear and abort require distinct correlation IDs", clear.text("id"), abort.text("id"))
+            awaitState(vm, "successful stop responses consumed") { it.pendingCount == 0 }
+
+            launched.onActivity { vm.stop(clearQueued = true) }
+            val failedClear = fixture.controls.poll(8, TimeUnit.SECONDS)
+            assertNotNull("Second stop must send clear_queue", failedClear)
+            assertEquals("clear_queue", failedClear!!.obj("record").text("type"))
+            fixture.resolveClear(success = false)
+            awaitState(vm, "failed clear_queue reported without stop") { it.status.contains("清空队列未成功") }
+            assertNull("Rejected clear_queue must not trigger abort", fixture.controls.poll(2, TimeUnit.SECONDS))
+            assertTrue("Failure should explain that stop did not occur", vm.state.value.status.contains("尚未停止"))
+        } finally {
+            scenario?.close()
+            server.shutdown()
+            context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @Test fun fixtureRecreationAndNewViewModelRestoreEncryptedUncertainDraftWithoutReplay() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val device = UiDevice.getInstance(instrumentation)
+        val fixture = RuntimeFixture()
+        val server = MockWebServer().apply { dispatcher = fixture }
+        val prefs = context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE)
+        var scenario: ActivityScenario<MainActivity>? = null
+        lateinit var firstVm: PocketViewModel
+        val draft = "重建未确认草稿 fixture"
+        prefs.edit().clear().commit()
+        server.start()
+        try {
+            SecureSettings(context).save(ConnectionConfig(server.url("/").toString().trimEnd('/'), "fixture-token"))
+            val launched = ActivityScenario.launch(MainActivity::class.java)
+            scenario = launched
+            launched.onActivity { firstVm = ViewModelProvider(it).get(PocketViewModel::class.java) }
+            awaitState(firstVm, "persistence fixture project discovery") { it.serverReachable }
+            launched.onActivity { firstVm.selectSession("fixture") }
+            awaitState(firstVm, "persistence fixture connected") { it.connected && it.model == "fixture-model" }
+            assertTrue("Editor enabled", device.wait(Until.hasObject(By.res(context.packageName, "prompt").enabled(true)), 8_000))
+            assertTrue("Send enabled", device.wait(Until.hasObject(By.res(context.packageName, "send").enabled(true)), 8_000))
+            device.findObject(By.res(context.packageName, "prompt")).text = draft
+            device.findObject(By.res(context.packageName, "send")).click()
+            val submitted = fixture.work.poll(8, TimeUnit.SECONDS)
+            assertNotNull("Draft must reach fixture over real WebSocket", submitted)
+            assertEquals(draft, submitted!!.obj("record").text("message"))
+            awaitState(firstVm, "fixture deliberately withholds receipt") {
+                it.outbox?.id == submitted.text("id") && it.outbox?.status == OutboxStatus.SENDING && it.draftText == draft
+            }
+
+            // Android retains the VM during configuration recreation; the foreground break
+            // nevertheless marks a work command with no response as UNCERTAIN, never replayed.
+            launched.recreate()
+            launched.onActivity { assertSame("Configuration recreate should retain its VM", firstVm, ViewModelProvider(it).get(PocketViewModel::class.java)) }
+            awaitState(firstVm, "recreated Activity restores uncertain editor state") {
+                it.connected && it.outbox?.id == submitted.text("id") && it.outbox?.status == OutboxStatus.UNCERTAIN && it.draftText == draft
+            }
+            assertNull("Activity recreate must not resend unacknowledged work", fixture.work.poll(1, TimeUnit.SECONDS))
+
+            // A full close + new launch creates a genuinely new VM and reloads Keystore data.
+            launched.close()
+            scenario = null
+            val saved = SecureSettings(context).loadBundle()
+            assertEquals("Draft persisted through encrypted settings", draft, saved.session.draftText)
+            assertEquals("Uncertain command ID persisted", submitted.text("id"), saved.session.outbox?.id)
+            assertEquals(OutboxStatus.UNCERTAIN.name, saved.session.outbox?.status)
+            assertEquals("No plaintext side-channel preferences", setOf("encrypted"), prefs.all.keys)
+            val encrypted = requireNotNull(prefs.getString("encrypted", null))
+            assertFalse("Encrypted value must not expose the draft", encrypted.contains(draft))
+            assertFalse("Encrypted value must not expose fixture credential", encrypted.contains("fixture-token"))
+
+            val relaunched = ActivityScenario.launch(MainActivity::class.java)
+            scenario = relaunched
+            lateinit var restoredVm: PocketViewModel
+            relaunched.onActivity { restoredVm = ViewModelProvider(it).get(PocketViewModel::class.java) }
+            assertNotSame("Full relaunch must construct a new VM", firstVm, restoredVm)
+            val restored = awaitState(restoredVm, "new VM resumes session but never sends uncertain outbox") {
+                it.connected && it.model == "fixture-model" && it.draftText == draft &&
+                    it.outbox?.id == submitted.text("id") && it.outbox?.status == OutboxStatus.UNCERTAIN
+            }
+            assertEquals("Original outbox text restored", draft, restored.outbox?.text)
+            assertTrue("Cold launch must resume via REST", fixture.resumes.get() > 0)
+            assertNull("New VM must not replay uncertain outbox", fixture.work.poll(2, TimeUnit.SECONDS))
+            assertTrue("Restored UI must show uncertainty", device.wait(Until.hasObject(By.textContains("不确定")), 8_000))
+            assertTrue("Restored editor must be visible", device.wait(Until.hasObject(By.res(context.packageName, "prompt")), 8_000))
+            assertEquals(draft, device.findObject(By.res(context.packageName, "prompt")).text)
+            assertFalse("Uncertain editor is locked pending explicit human decision", device.findObject(By.res(context.packageName, "prompt")).isEnabled)
+        } finally {
+            scenario?.close()
+            server.shutdown()
+            prefs.edit().clear().commit()
+        }
+    }
+
+    private fun awaitState(vm: PocketViewModel, description: String, predicate: (UiState) -> Boolean): UiState = try {
+        runBlocking { withTimeout(12_000) { vm.state.first(predicate) } }
+    } catch (error: Exception) {
+        throw AssertionError("Fixture state timeout: $description; ${vm.state.value}", error)
+    }
+
     private class RuntimeFixture : Dispatcher() {
         private val session = "11111111-1111-4111-8111-111111111111"
         private val seq = AtomicLong()
         val creates = AtomicInteger()
         val resumes = AtomicInteger()
         val work = LinkedBlockingQueue<JsonObject>()
+        val controls = LinkedBlockingQueue<JsonObject>()
+        private val pendingClears = LinkedBlockingQueue<Pair<WebSocket, JsonObject>>()
         val opens = LinkedBlockingQueue<WebSocket>()
         @Volatile private var active: WebSocket? = null
         @Volatile private var busy = false
@@ -236,12 +365,22 @@ class RuntimeAcceptanceTest {
                             "get_available_models" -> respond(buildJsonObject {
                                 put("models", buildJsonArray { add(buildJsonObject { put("id", "fixture-model"); put("provider", "fixture") }) })
                             })
+                            "clear_queue" -> {
+                                controls.offer(root)
+                                pendingClears.offer(webSocket to root)
+                            }
+                            "abort" -> {
+                                controls.offer(root)
+                                respond()
+                            }
                             "prompt", "steer", "follow_up" -> {
                                 work.offer(root)
                                 when (r.text("message")) {
                                     "拒绝测试" -> respond(success = false)
                                     "桥接写入不确定" -> respond(success = false, uncertain = true)
                                     "断线测试" -> webSocket.close(1001, "fixture disconnect before correlated response")
+                                    // Keep the transport open with no receipt to test lifecycle uncertainty.
+                                    "重建未确认草稿 fixture" -> Unit
                                     "消息生命周期测试" -> {
                                         busy = true
                                         respond(buildJsonObject { put("disposition", "started") })
@@ -275,6 +414,14 @@ class RuntimeAcceptanceTest {
                 })
                 else -> MockResponse().setResponseCode(404)
             }
+        }
+        fun resolveClear(success: Boolean) {
+            val pending = requireNotNull(pendingClears.poll(8, TimeUnit.SECONDS)) { "No fixture clear_queue awaiting a response" }
+            emit(pending.first, buildJsonObject {
+                put("type", "response"); put("command", "clear_queue"); put("id", pending.second.text("id")); put("success", success)
+                if (success) put("data", buildJsonObject { put("steering", buildJsonArray {}); put("followUp", buildJsonArray {}) })
+                else put("error", "fixture-secret-clear-rejection")
+            })
         }
         fun finishBusy() {
             busy = false
