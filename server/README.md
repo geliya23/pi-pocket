@@ -1,4 +1,4 @@
-# Pi Pocket server 0.1.0
+# Pi Pocket server
 
 A single Linux x86-64 Rust binary: Tokio **current-thread**, Axum HTTP/WebSocket,
 rustls with portable ring, native Pi >=1.8 RPC child, and a separate short-lived

@@ -1,0 +1,66 @@
+name: Android visual acceptance
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Enable KVM access for the hosted Linux runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Run offline visual acceptance on API 35
+        id: emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          working-directory: android
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: bash ../scripts/android_visual_test.sh
+      - name: Collect screenshots and instrumentation report
+        if: always()
+        run: |
+          mkdir -p android-visual-artifacts/screenshots android-visual-artifacts/report
+          if [ -d "$RUNNER_TEMP/pi-pocket-screenshots/screenshots" ]; then
+            cp -R "$RUNNER_TEMP/pi-pocket-screenshots/screenshots/." android-visual-artifacts/screenshots/
+          fi
+          if [ -d android/app/build/outputs/androidTest-results ]; then
+            cp -R android/app/build/outputs/androidTest-results/. android-visual-artifacts/report/ || true
+          fi
+          if [ -d android/app/build/reports/androidTests ]; then
+            cp -R android/app/build/reports/androidTests/. android-visual-artifacts/report/ || true
+          fi
+          find android-visual-artifacts -type f -maxdepth 5 -print
+      - name: Upload visual screenshots and test report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: android-visual-${{ github.run_id }}
+          path: android-visual-artifacts
+          if-no-files-found: warn
+          retention-days: 14

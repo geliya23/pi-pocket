@@ -15,68 +15,117 @@ class PocketApi {
     val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     @Volatile var config = ConnectionConfig()
-    private var socket: WebSocket? = null
-    private fun request(path: String, admin: Boolean): Request.Builder {
+    @Volatile private var socket: WebSocket? = null
+
+    private fun request(config: ConnectionConfig, path: String, admin: Boolean, authenticated: Boolean = true): Request.Builder {
         SecureSettings.validateHost(config.host)
-        val token = if (admin) config.adminToken else config.token
-        require(token.isNotBlank() && token.all { it.code in 33..126 }) { if (admin) "Configure a valid separate admin token first" else "Configure a valid connection token first" }
-        return Request.Builder().url(config.host.trimEnd('/') + path).header("Authorization", "Bearer $token")
-    }
-    suspend fun rest(path: String, body: JsonObject? = null, admin: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
-        val builder = request(path, admin)
-        if (body != null) builder.post(body.toString().toRequestBody("application/json".toMediaType()))
-        client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}: request rejected")
-            parseObject(readBounded(response, 2 * 1024 * 1024).toString(Charsets.UTF_8))
+        val builder = Request.Builder().url(config.host.trimEnd('/') + path)
+        if (authenticated) {
+            val token = if (admin) config.adminToken else config.token
+            require(token.isNotBlank() && token.all { it.code in 33..126 }) { if (admin) "请先配置有效且独立的 admin token" else "请先配置有效的 connection token" }
+            builder.header("Authorization", "Bearer $token")
         }
+        return builder
     }
+    private fun request(path: String, admin: Boolean): Request.Builder = request(config, path, admin)
+
+    suspend fun health(candidate: ConnectionConfig = config): JsonObject = withContext(Dispatchers.IO) {
+        get(candidate, "/health", authenticated = false)
+    }
+    suspend fun testConnection(candidate: ConnectionConfig = config): ConnectionProbe = withContext(Dispatchers.IO) {
+        val normalized = SecureSettings.normalize(candidate)
+        SecureSettings.validateConfig(normalized)
+        get(normalized, "/health", authenticated = false)
+        val info = get(normalized, "/api/v1/info", authenticated = true)
+        if (info.long("protocolVersion") != 1L) throw ConnectionErrors.Protocol("服务器协议版本不兼容")
+        val projects = get(normalized, "/api/v1/projects", authenticated = true)
+        ConnectionProbe(info, projects.array("projects").size)
+    }
+
+    private fun get(candidate: ConnectionConfig, path: String, authenticated: Boolean, admin: Boolean = false): JsonObject {
+        val builder = request(candidate, path, admin, authenticated)
+        return client.newCall(builder.get().build()).execute().use { response -> parseResponse(response) }
+    }
+
+    suspend fun rest(path: String, body: JsonObject? = null, admin: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
+        restWith(config, path, body, admin)
+    }
+    suspend fun restWith(candidate: ConnectionConfig, path: String, body: JsonObject? = null, admin: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
+        val builder = request(candidate, path, admin)
+        if (body != null) builder.post(body.toString().toRequestBody("application/json".toMediaType()))
+        client.newCall(builder.build()).execute().use { response -> parseResponse(response) }
+    }
+
+    private fun parseResponse(response: Response): JsonObject {
+        if (!response.isSuccessful) throw ConnectionErrors.Http(response.code)
+        return try { parseObject(readBounded(response, 2 * 1024 * 1024).toString(Charsets.UTF_8)) }
+        catch (_: IllegalArgumentException) { throw ConnectionErrors.Protocol("服务器响应格式无法识别") }
+        catch (_: IllegalStateException) { throw ConnectionErrors.Protocol("服务器响应格式无法识别") }
+    }
+
     suspend fun upload(bytes: ByteArray): JsonObject = withContext(Dispatchers.IO) {
-        require(bytes.size <= 4 * 1024 * 1024)
+        require(bytes.size <= 4 * 1024 * 1024) { "图片大小超过 4 MiB 限制" }
         client.newCall(request("/api/v1/attachments", false).header("X-Filename", "image.jpg")
             .post(bytes.toRequestBody("image/jpeg".toMediaType())).build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Image upload rejected (HTTP ${response.code})")
-            parseObject(readBounded(response, 32768).toString(Charsets.UTF_8))
+            if (!response.isSuccessful) throw ConnectionErrors.Http(response.code)
+            try { parseObject(readBounded(response, 32768).toString(Charsets.UTF_8)) }
+            catch (_: IllegalArgumentException) { throw ConnectionErrors.Protocol("图片上传响应格式无法识别") }
+            catch (_: IllegalStateException) { throw ConnectionErrors.Protocol("图片上传响应格式无法识别") }
         }
     }
-    fun open(sessionId: String, since: Long, onEvent: (JsonObject) -> Unit, onClosed: () -> Unit) {
+
+    fun open(sessionId: String, since: Long, onEvent: (JsonObject) -> Unit, onClosed: (String) -> Unit) {
         disconnect()
         val path = "/api/v1/events".toHttpPathQuery("sessionId", sessionId, "since", since.toString())
         val listener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (socket !== webSocket) return
-                if (text.length > 512 * 1024) { webSocket.cancel(); onClosed(); return }
-                try { onEvent(parseObject(text)) } catch (_: Exception) { webSocket.cancel(); onClosed() }
+                if (text.length > 512 * 1024) { webSocket.cancel(); closeWith(webSocket, onClosed, "服务器消息超过大小限制") ; return }
+                try { onEvent(parseObject(text)) }
+                catch (_: Exception) { webSocket.cancel(); closeWith(webSocket, onClosed, "服务器发送了无法识别的 WebSocket 消息") }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (socket === webSocket) { socket = null; onClosed() } }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (socket === webSocket) { socket = null; onClosed() } }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closeWith(webSocket, onClosed, ConnectionErrors.describe(ConnectionErrors.WebSocket(code))) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val failure = response?.code?.let { code -> ConnectionErrors.WebSocket(code, ConnectionErrors.Http(code)) }
+                    ?: ConnectionErrors.WebSocket(null, t)
+                closeWith(webSocket, onClosed, ConnectionErrors.describe(failure))
+            }
         }
         socket = client.newWebSocket(request(path, false).build(), listener)
     }
+
+    private fun closeWith(webSocket: WebSocket, callback: (String) -> Unit, reason: String) {
+        if (socket === webSocket) { socket = null; callback(reason) }
+    }
+
     fun send(record: JsonObject, attachments: List<String> = emptyList()): String {
         val id = java.util.UUID.randomUUID().toString()
         val command = buildJsonObject { put("type", "rpc"); put("id", id); put("record", record); if (attachments.isNotEmpty()) put("attachmentIds", JsonArray(attachments.map(::JsonPrimitive))) }
-        val ws = socket ?: throw IOException("Disconnected — message was not sent")
-        require(ws.queueSize() < 256 * 1024) { "Connection congested; wait before sending" }
-        check(ws.send(command.toString())) { "Connection closed; acceptance is unknown. Do not automatically resend." }
+        val ws = socket ?: throw IOException("会话尚未连接，消息未发送")
+        require(ws.queueSize() < 256 * 1024) { "连接拥塞，请等待发送队列清空" }
+        check(ws.send(command.toString())) { "连接已关闭，消息是否接受未知；请先检查历史，不要自动重发" }
         return id
     }
     fun disconnect() { val previous = socket; socket = null; previous?.close(1000, "Leaving foreground") }
     fun close() { disconnect(); client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
     companion object {
         fun readBounded(response: Response, max: Int): ByteArray {
-            val body = response.body ?: throw IOException("Empty response")
-            require(body.contentLength() <= max) { "Response exceeds limit" }
+            val body = response.body ?: throw IOException("服务器返回空响应")
+            require(body.contentLength() <= max) { "服务器响应超过大小限制" }
             body.byteStream().use { input ->
                 val out = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
-                while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= max) { "Response exceeds limit" }; out.write(buffer, 0, n) }
+                while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= max) { "服务器响应超过大小限制" }; out.write(buffer, 0, n) }
                 return out.toByteArray()
             }
         }
         fun query(path: String, vararg args: String): String = path.toHttpPathQuery(*args)
     }
 }
+
+data class ConnectionProbe(val info: JsonObject, val projectCount: Int)
+
 private fun String.toHttpPathQuery(vararg pairs: String): String {
     val builder = ("https://localhost" + this).toHttpUrl().newBuilder()
     pairs.toList().chunked(2).forEach { builder.addQueryParameter(it[0], it[1]) }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pocket_bg">#F7F8F5</color>
+    <color name="pocket_surface">#FFFFFF</color>
+    <color name="pocket_text">#202A29</color>
+    <color name="pocket_muted">#66716D</color>
+    <color name="pocket_primary">#246B5B</color>
+    <color name="pocket_line">#D9E1DC</color>
+    <color name="pocket_error">#B5473A</color>
+    <color name="pocket_user">#E0F0E8</color>
+    <color name="pocket_tool">#EEF1ED</color>
+    <color name="pocket_on_primary">#FFFFFF</color>
+    <color name="surface">@color/pocket_bg</color>
+    <color name="surface_variant">#EDF2EE</color>
+</resources>

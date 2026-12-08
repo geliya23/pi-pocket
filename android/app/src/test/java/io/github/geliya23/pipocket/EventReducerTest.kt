@@ -49,7 +49,7 @@ class EventReducerTest {
     }
     @Test fun historyAcceptsNativeWrappersAndIgnoresMetadata() {
         val rows = EventReducer.history(wireJson.parseToJsonElement("""[{"type":"session","id":"meta"},{"id":"one","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image"}]}}]""").jsonArray)
-        assertEquals(1, rows.size); assertEquals("hi\n[Image]", rows.single().text)
+        assertEquals(1, rows.size); assertEquals("hi\n【图片】", rows.single().text)
     }
     @Test fun handlesResyncAndExit() {
         val state = EventReducer.reduce(Conversation(), parseObject("""{"type":"resync_required","seq":40}"""))

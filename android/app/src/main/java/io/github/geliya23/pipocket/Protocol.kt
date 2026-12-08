@@ -22,9 +22,9 @@ object EventReducer {
         is JsonPrimitive -> c.contentOrNull.orEmpty()
         is JsonArray -> c.mapNotNull { (it as? JsonObject)?.let { part -> when (part.text("type")) {
             "text" -> part.text("text")
-            "thinking" -> "[Thinking] ${part.text("thinking")}"
-            "image" -> "[Image]"
-            "toolCall" -> "[${part.text("name")}] ${part["arguments"] ?: ""}"
+            "thinking" -> "【思考】${part.text("thinking")}"
+            "image" -> "【图片】"
+            "toolCall" -> "【${part.text("name")}】${part["arguments"] ?: ""}"
             else -> null
         } } }.joinToString("\n")
         else -> ""
@@ -67,7 +67,7 @@ object EventReducer {
                 val kind = d.text("type")
                 if (kind == "text_delta" || kind == "thinking_delta") {
                     val previous = rows.lastOrNull { it.id == "stream" } ?: ChatRow("stream", "assistant", "", running = true)
-                    upsert(previous.copy(text = (previous.text + (if (kind == "thinking_delta" && !previous.text.contains("[Thinking]")) "\n[Thinking] " else "") + d.text("delta")).takeLast(MAX_TEXT)))
+                    upsert(previous.copy(text = (previous.text + (if (kind == "thinking_delta" && !previous.text.contains("【思考】")) "\n【思考】" else "") + d.text("delta")).takeLast(MAX_TEXT)))
                 }
             }
             "message_end" -> {

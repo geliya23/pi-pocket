@@ -1,6 +1,7 @@
 package io.github.geliya23.pipocket
 
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -12,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -31,110 +33,236 @@ class MainActivity : AppCompatActivity() {
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater); setContentView(binding.root)
-        val initial = 12.dp
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            view.setPadding(initial + bars.left, initial + bars.top, initial + bars.right, initial + bars.bottom); insets
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
         binding.messages.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.messages.adapter = adapter
-        binding.sendMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Prompt", "Steer", "Follow up"))
+        binding.sendMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("普通消息", "调整任务", "后续消息"))
         binding.send.setOnClickListener {
             val type = listOf("prompt", "steer", "follow_up")[binding.sendMode.selectedItemPosition]
             if (vm.send(binding.prompt.text.toString(), type)) binding.prompt.text.clear()
         }
         binding.stop.setOnClickListener { vm.rpc("abort") }
         binding.attach.setOnClickListener { picker.launch("image/*") }
-        binding.attachments.setOnClickListener { AlertDialog.Builder(this).setMessage("Remove pending images from next prompt?").setPositiveButton("Remove") { _, _ -> vm.clearAttachments() }.setNegativeButton("Keep", null).show() }
+        binding.attachments.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("已添加的图片").setMessage("移除下一条消息中的全部图片？")
+                .setPositiveButton("移除图片") { _, _ -> vm.clearAttachments() }.setNegativeButton("保留", null).show()
+        }
         binding.settings.setOnClickListener { settings() }
         binding.sessions.setOnClickListener { projects() }
         binding.models.setOnClickListener { models() }
         binding.history.setOnClickListener { vm.olderHistory() }
-        binding.status.setOnClickListener { vm.reconnect() }
-        binding.title.setOnClickListener { sessionActions() }
+        binding.status.setOnClickListener { connectionDetails() }
+        binding.diagnostics.setOnClickListener { connectionDetails() }
+        binding.emptyAction.setOnClickListener {
+            when { vm.api.config.token.isBlank() -> settings(); vm.state.value.serverReachable -> projects(); else -> connectionDetails() }
+        }
+        binding.title.setOnClickListener { if (vm.state.value.sessionId.isBlank()) projects() else sessionActions() }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 vm.state.sample(50).collect { state ->
-                    binding.status.text = state.status + if (state.conversation.busy) " • Working" else " • Idle"
-                    binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else "Pi Pocket · ${state.sessionId.take(10)}"
+                    binding.status.text = state.status
+                    binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else "工作对话"
+                    binding.models.text = state.model.ifBlank { "选择模型" }.take(40) + "  ▾"
                     val manager = binding.messages.layoutManager as LinearLayoutManager
                     val atBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 3
                     adapter.submitList(state.conversation.rows) { if (atBottom && adapter.itemCount > 0) binding.messages.scrollToPosition(adapter.itemCount - 1) }
                     binding.send.isEnabled = state.connected && !state.uploading
-                    binding.stop.isEnabled = state.connected && state.conversation.busy
-                    binding.attach.isEnabled = state.sessionId.isNotBlank() && !state.uploading
-                    binding.history.isEnabled = state.historyCursor != null
-                    binding.attachments.text = if (state.uploading) "Resizing / uploading image…" else if (state.attachments.isNotEmpty()) "${state.attachments.size} image(s) · ${(state.attachments.sumOf { it.size } + 1023) / 1024} / 4096 KiB · tap to remove" else ""
+                    binding.stop.visibility = if (state.connected && state.conversation.busy) View.VISIBLE else View.GONE
+                    binding.attach.isEnabled = state.connected && !state.uploading
+                    binding.history.visibility = if (state.historyCursor != null) View.VISIBLE else View.GONE
+                    binding.attachments.visibility = if (state.uploading || state.attachments.isNotEmpty()) View.VISIBLE else View.GONE
+                    binding.attachments.text = if (state.uploading) "正在处理并上传图片…" else "已添加 ${state.attachments.size} 张图片 · ${(state.attachments.sumOf { it.size } + 1023) / 1024} KB / 4 MB · 点此移除"
+                    val empty = state.conversation.rows.isEmpty()
+                    binding.emptyState.visibility = if (empty) View.VISIBLE else View.GONE
+                    binding.emptyTitle.text = when {
+                        vm.api.config.token.isBlank() -> "把你的 Pi，装进口袋"
+                        !state.serverReachable -> "先连接，再开始"
+                        state.sessionId.isBlank() -> "连接成功，开始一段对话"
+                        !state.connected -> "正在准备这段对话"
+                        else -> "今天，一起完成什么？"
+                    }
+                    binding.emptySubtitle.text = when {
+                        vm.api.config.token.isBlank() -> "连接自己的工作空间\n随时继续思考、编写与创造。"
+                        !state.serverReachable -> "连接结果与失败原因会显示在这里。\n点下方按钮，逐步检查网络和令牌。"
+                        state.sessionId.isBlank() -> "还差一步：选择工作空间，\n新建或继续之前的会话。"
+                        !state.connected -> "正在连接实时消息通道。\n若等待较久，请打开连接检测。"
+                        else -> "输入想法，或者添加一张图片。\n任务会在服务器继续，不因手机离开而停止。"
+                    }
+                    binding.emptyAction.visibility = if (state.connected) View.GONE else View.VISIBLE
+                    binding.emptyAction.text = when {
+                        vm.api.config.token.isBlank() -> "连接我的 Pi"
+                        state.loading -> "正在检测…"
+                        state.serverReachable && state.sessionId.isBlank() -> "选择工作空间"
+                        else -> "查看连接检测"
+                    }
+                    binding.emptyAction.isEnabled = !state.loading
+                    binding.connectionDetail.text = when {
+                        state.connected && state.conversation.busy -> "正在处理 · 你可以补充指令，或停止当前任务"
+                        state.connected -> "实时连接已就绪 · ${state.model.ifBlank { "请选择可用模型" }}"
+                        state.serverReachable && state.sessionId.isBlank() -> "服务器已连通 · 请选择工作空间与会话，不是连接失败"
+                        else -> state.diagnostic.ifBlank { "尚未开始对话 · 点「检测」查看连接步骤与原因" }
+                    }
+                    binding.connectionDetail.maxLines = if (state.connected) 2 else 4
                 }
             }
         }
-        if (vm.api.config.token.isBlank()) settings()
     }
     override fun onStart() { super.onStart(); vm.foreground(true) }
     override fun onStop() { vm.foreground(false); super.onStop() }
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
-    private fun column(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20.dp, 8.dp, 20.dp, 8.dp) }
-    private fun LinearLayout.label(text: String): TextView = TextView(context).also { it.text = text; it.setPadding(0, 12.dp, 0, 8.dp); addView(it) }
-    private fun LinearLayout.action(title: String, block: () -> Unit): Button = Button(context).also { it.text = title; it.setOnClickListener { block() }; addView(it) }
-    private fun LinearLayout.field(hint: String, value: String = "", secret: Boolean = false): EditText = EditText(context).also {
-        it.hint = hint; it.setText(value); it.isSingleLine = true
+    private fun color(id: Int) = ContextCompat.getColor(this, id)
+    private fun surface() = GradientDrawable().apply {
+        setColor(color(R.color.pocket_surface)); cornerRadius = 16.dp.toFloat(); setStroke(1.dp, color(R.color.pocket_line))
+    }
+    private fun column(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 16.dp)
+    }
+    private fun LinearLayout.label(text: String): TextView = TextView(context).also {
+        it.text = text; it.textSize = 14f; it.setTextColor(color(R.color.pocket_muted))
+        it.setLineSpacing(4.dp.toFloat(), 1f); it.setPadding(0, 12.dp, 0, 12.dp); addView(it)
+    }
+    private fun LinearLayout.action(title: String, block: () -> Unit): Button = androidx.appcompat.widget.AppCompatButton(context).also {
+        it.text = title; it.isAllCaps = false; it.textSize = 14f; it.setTextColor(color(R.color.pocket_primary))
+        it.background = surface(); it.minHeight = 48.dp
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8.dp }
+        it.setOnClickListener { block() }; addView(it)
+    }
+    private fun LinearLayout.field(hint: String, value: String = "", secret: Boolean = false): EditText = androidx.appcompat.widget.AppCompatEditText(context).also {
+        label(hint)
+        it.hint = if (secret) "粘贴令牌，不含 Bearer 前缀" else "https://pi-pocket.finchina.qzz.io"
+        it.setText(value); it.isSingleLine = true; it.textSize = 15f
+        it.setTextColor(color(R.color.pocket_text)); it.setHintTextColor(color(R.color.pocket_muted))
+        it.background = surface(); it.setPadding(14.dp, 12.dp, 14.dp, 12.dp); it.minHeight = 52.dp
         it.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         if (secret) { it.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS; it.isSaveEnabled = false }
         addView(it)
     }
     private fun settings() {
         val content = column()
-        content.label("Pi Pocket ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nHTTPS host; HTTP only on explicit localhost. Credentials encrypted with Android Keystore. No background keepalive.")
-        val host = content.field("https://host", vm.api.config.host)
-        val token = content.field("Connection token", vm.api.config.token, true)
-        val admin = content.field("Separate admin token (optional)", vm.api.config.adminToken, true)
-        content.action("Android app update") { appUpdates() }
-        content.action("Server OTA (admin)") { serverUpdates() }
-        AlertDialog.Builder(this).setTitle("Connection & settings").setView(ScrollView(this).apply { addView(content) })
-            .setPositiveButton("Save") { _, _ -> vm.save(ConnectionConfig(host.text.toString().trim(), token.text.toString().trim(), admin.text.toString().trim())) }
-            .setNegativeButton("Close", null).show()
+        content.label("让手机连接你的工作空间。连接令牌只在本机加密保存，不会写进网址或检测日志。")
+        val host = content.field("服务器地址", vm.api.config.host)
+        val token = content.field("连接令牌", vm.api.config.token, true)
+        content.label("这里填 connection token，不是 Tunnel token，也不是管理员令牌。")
+        val diagnostic = content.label("先检测连接，再保存。保存成功后，选择工作空间即可开始。")
+        diagnostic.setTextIsSelectable(true)
+        fun config() = ConnectionConfig(host.text.toString().trim(), token.text.toString().trim(), vm.api.config.adminToken)
+        val test = content.action("检测当前输入") { vm.testConnection(config()) }
+        val advanced = column()
+        val admin = advanced.field("管理员令牌（可选，仅用于服务端更新）", vm.api.config.adminToken, true)
+        advanced.visibility = View.GONE
+        content.action("高级设置与管理员令牌") { advanced.visibility = if (advanced.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        content.addView(advanced)
+        content.action("检查应用更新") { appUpdates() }
+        content.action("管理服务端更新") { serverUpdates() }
+        content.label("Pi Pocket ${BuildConfig.VERSION_NAME} · 原生轻量客户端\n不在后台保持连接；已发送的任务仍在服务器运行。")
+        val dialog = AlertDialog.Builder(this).setTitle("连接与设置")
+            .setView(ScrollView(this).apply { isFillViewport = true; addView(content) })
+            .setPositiveButton("保存并连接", null).setNegativeButton("关闭", null).create()
+        val job = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                vm.state.collect { state ->
+                    diagnostic.text = state.diagnostic.ifBlank { "点击「检测当前输入」，检查地址、网络和令牌。" }
+                    test.isEnabled = !state.loading
+                    test.text = if (state.loading) "正在检测连接…" else "检测当前输入"
+                }
+            }
+        }
+        dialog.setOnDismissListener { job.cancel() }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val c = config().copy(adminToken = admin.text.toString().trim())
+                try {
+                    SecureSettings.validateHost(c.host)
+                    require(c.token.isNotBlank() && c.token.all { it.code in 33..126 }) { "请填写连接令牌，不含空格或 Bearer 前缀。" }
+                    require(c.adminToken.isBlank() || (c.adminToken != c.token && c.adminToken.all { it.code in 33..126 })) { "管理员令牌必须与连接令牌不同，且不含空格。" }
+                    vm.save(c); dialog.dismiss()
+                } catch (e: Exception) { diagnostic.text = "无法保存：${ConnectionErrors.describe(e)}" }
+            }
+        }
+        dialog.show()
+    }
+    private fun connectionDetails() {
+        val content = column()
+        val label = content.label("")
+        label.setTextIsSelectable(true)
+        val test = content.action("重新检测已保存的连接") { vm.testConnection() }
+        content.action("修改地址或令牌") { settings() }
+        val choose = content.action("选择工作空间与会话") { projects() }
+        content.label("检测不会发送消息，也不会重试接收状态不确定的指令。请勿把令牌贴到反馈或截图中。")
+        val dialog = AlertDialog.Builder(this).setTitle("连接检测").setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("关闭", null).create()
+        val job = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { vm.state.collect { state ->
+                label.text = "${state.status}\n\n${state.diagnostic.ifBlank { "尚未检测。点击下方按钮开始。" }}" +
+                    if (state.serverReachable && state.sessionId.isBlank()) "\n\n服务器已连通，但尚未选择会话。请先选择工作空间。" else ""
+                test.isEnabled = !state.loading
+                choose.isEnabled = state.serverReachable && !state.loading
+            } }
+        }
+        dialog.setOnDismissListener { job.cancel() }; dialog.show()
+        if (!vm.state.value.loading) vm.testConnection()
     }
     private fun projects() {
+        if (vm.api.config.token.isBlank()) { settings(); return }
         lifecycleScope.launch {
             vm.loadProjects().join()
             val projects = vm.state.value.projects
-            if (projects.isEmpty()) { toast("No projects available. Check connection settings."); return@launch }
-            AlertDialog.Builder(this@MainActivity).setTitle("Projects").setItems(projects.map { it.text("name") }.toTypedArray()) { _, index -> sessions(projects[index].text("id")) }.setNegativeButton("Cancel", null).show()
+            if (projects.isEmpty()) { connectionDetails(); return@launch }
+            AlertDialog.Builder(this@MainActivity).setTitle("选择工作空间")
+                .setItems(projects.map { it.text("name").let { name -> if (name == "Workspace") "我的工作空间" else name } }.toTypedArray()) { _, index -> sessions(projects[index].text("id")) }
+                .setNegativeButton("取消", null).show()
         }
     }
     private fun sessions(projectId: String, more: Boolean = false) {
         lifecycleScope.launch {
             vm.loadSessions(projectId, more).join()
             val state = vm.state.value
-            val items = listOf("+ Create new session") + state.sessions.map { "${it.text("name").ifBlank { it.text("id").take(16) }} ${if (it.flag("active")) "(active)" else ""}\n${it.text("updatedAt")}" } + if (state.sessionCursor != null) listOf("Load more…") else emptyList()
-            AlertDialog.Builder(this@MainActivity).setTitle("Sessions").setItems(items.toTypedArray()) { _, index ->
+            val items = listOf("＋ 开始新对话") + state.sessions.map {
+                "${it.text("name").ifBlank { "未命名对话 · ${it.text("id").take(8)}" }}${if (it.flag("active")) " · 当前" else ""}\n${it.text("updatedAt")}"
+            } + if (state.sessionCursor != null) listOf("查看更多对话…") else emptyList()
+            AlertDialog.Builder(this@MainActivity).setTitle("我的对话").setItems(items.toTypedArray()) { _, index ->
                 when { index == 0 -> vm.selectSession(projectId)
                     index <= state.sessions.size -> vm.selectSession(projectId, state.sessions[index - 1].text("id"))
                     else -> sessions(projectId, true) }
-            }.setNegativeButton("Back") { _, _ -> projects() }.show()
+            }.setNegativeButton("返回") { _, _ -> projects() }.show()
         }
     }
     private fun models() {
+        if (!vm.state.value.connected) { toast("请先选择工作空间并打开一个会话。"); return }
         val models = vm.state.value.models
-        if (models.isEmpty()) { vm.rpc("get_available_models"); toast("Requesting models; tap Model again when connected"); return }
-        AlertDialog.Builder(this).setTitle("Choose model · ${vm.state.value.model}").setItems(models.map { "${it.text("provider")} / ${it.text("id")}" }.toTypedArray()) { _, index ->
+        if (models.isEmpty()) {
+            vm.rpc("get_available_models")
+            AlertDialog.Builder(this).setTitle("尚无可用模型").setMessage("正在请求模型列表。若仍为空，请先在主机 Pi 中使用 /login 配置提供商，再回来选择模型。连接成功不代表已配置模型。")
+                .setPositiveButton("知道了", null).show(); return
+        }
+        AlertDialog.Builder(this).setTitle("选择模型").setItems(models.map { "${it.text("id")}\n${it.text("provider")}" }.toTypedArray()) { _, index ->
             val model = models[index]
-            vm.rpc("set_model", buildJsonObject { put("provider", model.text("provider")); put("modelId", model.text("id")) })
-            vm.rpc("get_state")
-        }.setNegativeButton("Cancel", null).show()
+            vm.rpc("set_model", buildJsonObject { put("provider", model.text("provider")); put("modelId", model.text("id")) }); vm.rpc("get_state")
+        }.setNegativeButton("取消", null).show()
     }
     private fun sessionActions() {
         if (vm.state.value.sessionId.isBlank()) return
-        AlertDialog.Builder(this).setTitle("Session actions").setItems(arrayOf("Rename", "Thinking level", "Compact context", "Clear queued messages", "Reconnect / resync", "Session statistics", "Acknowledge uncertain commands")) { _, i ->
+        AlertDialog.Builder(this).setTitle("对话管理").setItems(arrayOf("重命名对话", "思考深度", "压缩上下文", "清空排队消息", "同步记录并重连", "查看用量统计", "确认未回执指令")) { _, i ->
             when (i) {
-                0 -> { val field = EditText(this); AlertDialog.Builder(this).setTitle("Session name").setView(field).setPositiveButton("Rename") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("Cancel", null).show() }
-                1 -> { val levels = arrayOf("off", "minimal", "low", "medium", "high", "xhigh"); AlertDialog.Builder(this).setTitle("Thinking level").setItems(levels) { _, n -> vm.rpc("set_thinking_level", buildJsonObject { put("level", levels[n]) }) }.show() }
-                2 -> AlertDialog.Builder(this).setMessage("Compact the current session context?").setPositiveButton("Compact") { _, _ -> vm.rpc("compact") }.setNegativeButton("Cancel", null).show()
-                3 -> AlertDialog.Builder(this).setMessage("Clear queued steer/follow-up messages?").setPositiveButton("Clear") { _, _ -> vm.rpc("clear_queue") }.setNegativeButton("Cancel", null).show()
+                0 -> { val content = column(); val field = EditText(this).apply { hint = "给这段对话起个名字" }; content.addView(field)
+                    AlertDialog.Builder(this).setTitle("重命名对话").setView(content).setPositiveButton("保存") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("取消", null).show() }
+                1 -> { val levels = arrayOf("off", "minimal", "low", "medium", "high", "xhigh")
+                    AlertDialog.Builder(this).setTitle("思考深度").setItems(arrayOf("关闭", "最少", "较低", "适中", "较高", "最高")) { _, n -> vm.rpc("set_thinking_level", buildJsonObject { put("level", levels[n]) }) }.show() }
+                2 -> AlertDialog.Builder(this).setTitle("压缩上下文？").setMessage("Pi 将整理当前对话的上下文。")
+                    .setPositiveButton("压缩") { _, _ -> vm.rpc("compact") }.setNegativeButton("取消", null).show()
+                3 -> AlertDialog.Builder(this).setMessage("清空尚未执行的调整指令与后续消息？")
+                    .setPositiveButton("清空") { _, _ -> vm.rpc("clear_queue") }.setNegativeButton("取消", null).show()
                 4 -> vm.refreshHistory()
-                5 -> { vm.rpc("get_session_stats"); toast("Statistics requested; see status after response") }
-                6 -> AlertDialog.Builder(this).setMessage("First inspect resynced history to determine what ran. Clear ${vm.state.value.pendingCount} local uncertain markers? This never resends commands or cancels work.").setPositiveButton("Acknowledge") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("Keep markers", null).show()
+                5 -> { vm.rpc("get_session_stats"); toast("正在请求用量统计，结果将显示在状态中。") }
+                6 -> AlertDialog.Builder(this).setTitle("确认未回执指令").setMessage("请先检查同步后的记录，确认哪些指令已经执行。清除 ${vm.state.value.pendingCount} 条本地未确认标记？此操作不会重发指令或取消任务。")
+                    .setPositiveButton("已检查，清除标记") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("保留标记", null).show()
             }
         }.show()
     }
@@ -142,48 +270,53 @@ class MainActivity : AppCompatActivity() {
         val content = column()
         val label = content.label("")
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }; content.addView(progress)
-        val check = content.action("Check signed stable release") { vm.updates.check() }
-        val download = content.action("Download") { vm.updates.download() }
-        val cancel = content.action("Cancel download") { vm.updates.cancelDownload() }
-        val install = content.action("Install verified APK") {
+        val check = content.action("检查签名正式版") { vm.updates.check() }
+        val download = content.action("下载更新") { vm.updates.download() }
+        val cancel = content.action("取消下载") { vm.updates.cancelDownload() }
+        val install = content.action("安装已验证的更新") {
             if (!packageManager.canRequestPackageInstalls()) {
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-                toast("Allow this source, return, then tap Install again")
-            } else AlertDialog.Builder(this).setTitle("Install Pi Pocket update?").setMessage("Android will ask you to confirm this signed update. Your settings are preserved.").setPositiveButton("Continue") { _, _ -> vm.updates.install(this) }.setNegativeButton("Cancel", null).show()
+                toast("请允许此来源安装应用，返回后再次点击安装。")
+            } else AlertDialog.Builder(this).setTitle("更新 Pi Pocket？").setMessage("Android 将再次确认安装。签名已验证，已有连接设置会保留。")
+                .setPositiveButton("继续安装") { _, _ -> vm.updates.install(this) }.setNegativeButton("取消", null).show()
         }
-        val dialog = AlertDialog.Builder(this).setTitle("Android updates • fixed GitHub repository").setView(content).setNegativeButton("Close", null).create()
+        val dialog = AlertDialog.Builder(this).setTitle("应用更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).create()
         val job = lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.updates.state.collect {
-            label.text = it.message; progress.progress = it.progress
-            progress.visibility = if (it.downloading) View.VISIBLE else View.GONE
+            label.text = it.message; progress.progress = it.progress; progress.visibility = if (it.downloading) View.VISIBLE else View.GONE
             check.isEnabled = !it.checking && !it.downloading; download.isEnabled = it.available != null && !it.checking && !it.downloading && !it.ready
-            cancel.isEnabled = it.downloading; install.isEnabled = it.ready
+            cancel.visibility = if (it.downloading) View.VISIBLE else View.GONE; install.isEnabled = it.ready
         } } }
         dialog.setOnDismissListener { job.cancel() }; dialog.show(); vm.updates.check(false)
     }
     private fun serverUpdates() {
         val content = column()
-        val label = content.label("Admin token required. Applying waits for idle and can restart the server. Pi itself is not upgraded.")
+        val label = content.label("需要单独的管理员令牌。服务端更新会等待当前任务结束，再重启服务；不会升级 Pi 本身。")
+        label.setTextIsSelectable(true)
         var available: String? = null
+        val states = mapOf("idle" to "就绪", "checking" to "检查中", "available" to "有新版本", "downloading" to "下载中", "downloaded" to "已下载", "waitingForIdle" to "等待任务结束", "applying" to "正在应用", "healthy" to "更新成功", "rolledBack" to "已回滚", "failed" to "更新失败", "cancelled" to "已取消")
         fun request(path: String, body: JsonObject? = null) {
             lifecycleScope.launch {
                 try {
                     val result = vm.api.rest("/api/v1/updates/$path", body, true)
-                    if (path == "server") { available = result["availableVersion"]?.jsonPrimitive?.contentOrNull; label.text = "Current ${result.text("currentVersion")}\nAvailable ${available ?: "none"}\nCompatible ${result.flag("compatible")}\n${result.text("notes").take(4000)}" }
-                    else label.text = "State: ${result.text("state")}\nTarget ${result.text("targetVersion")}\n${result.text("message")}\n${result.text("updatedAt")}"
-                } catch (e: Exception) { label.text = e.message ?: "Admin operation failed" }
+                    if (path == "server") {
+                        available = result["availableVersion"]?.jsonPrimitive?.contentOrNull
+                        label.text = "当前版本：${result.text("currentVersion")}\n可用版本：${available ?: "暂无"}\n兼容性：${if (result.flag("compatible")) "兼容" else "暂不可用"}\n${result.text("notes").take(4000)}"
+                    } else label.text = "状态：${states[result.text("state")] ?: "未知"}\n目标版本：${result.text("targetVersion").ifBlank { "—" }}\n${result.text("message")}\n${result.text("updatedAt")}"
+                } catch (_: Exception) { label.text = "管理请求未成功。请确认网络可用，且已保存单独的管理员令牌；连接令牌不能用于更新管理。" }
             }
         }
-        content.action("Refresh release information") { request("server") }
-        content.action("Refresh update status") { request("status") }
-        content.action("Check server release") { request("check", buildJsonObject {}) }
-        content.action("Download server release") { request("download", buildJsonObject { available?.let { put("version", it) } }) }
-        content.action("Apply server release…") {
+        content.action("检查服务端新版本") { request("check", buildJsonObject {}) }
+        content.action("刷新版本信息") { request("server") }
+        content.action("刷新更新状态") { request("status") }
+        content.action("下载服务端更新") { request("download", buildJsonObject { available?.let { put("version", it) } }) }
+        content.action("应用已下载的更新…") {
             val version = available
-            if (version.isNullOrBlank()) toast("Refresh release information first")
-            else AlertDialog.Builder(this).setTitle("Apply server $version?").setMessage("The service will restart after active work settles. Failed health checks roll back. Continue?").setPositiveButton("Apply") { _, _ -> request("apply", buildJsonObject { put("version", version); put("confirm", true) }) }.setNegativeButton("Cancel", null).show()
+            if (version.isNullOrBlank()) toast("请先刷新版本信息。")
+            else AlertDialog.Builder(this).setTitle("应用服务端 $version？").setMessage("当前任务结束后服务将重启。健康检查失败会回滚到原版本。")
+                .setPositiveButton("确认更新") { _, _ -> request("apply", buildJsonObject { put("version", version); put("confirm", true) }) }.setNegativeButton("取消", null).show()
         }
-        content.action("Cancel server update") { request("cancel", buildJsonObject {}) }
-        AlertDialog.Builder(this).setTitle("Server update administration").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("Close", null).show()
+        content.action("取消服务端更新") { request("cancel", buildJsonObject {}) }
+        AlertDialog.Builder(this).setTitle("服务端更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).show()
         request("status")
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()

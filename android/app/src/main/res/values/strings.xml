@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pi Pocket</string>
+    <string name="action_sessions">会话</string>
+    <string name="action_settings">设置</string>
+    <string name="action_model">选择模型</string>
+    <string name="action_diagnostics">检测连接</string>
+    <string name="action_history">较早记录</string>
+    <string name="action_choose_session">选择会话</string>
+    <string name="action_attach">添加图片</string>
+    <string name="action_send">发送</string>
+    <string name="action_stop">停止</string>
+    <string name="status_configure">尚未连接 · 请先配置服务</string>
+    <string name="connection_detail">连接你的 Pi 服务，选择项目与会话，便可继续桌面上的工作。</string>
+    <string name="empty_title">把工作装进口袋</string>
+    <string name="empty_subtitle">消息、工具与进度，都在这里同步。\n选择一个会话，开始继续。</string>
+    <string name="prompt_hint">给 Pi 发消息…</string>
+    <string name="chat_role_user">你</string>
+    <string name="chat_role_assistant">Pi</string>
+    <string name="chat_role_system">系统</string>
+    <string name="chat_tool_expand">展开结果</string>
+    <string name="chat_tool_fold">收起结果</string>
+    <string name="chat_tool_running">执行中</string>
+    <string name="chat_tool_complete">已完成</string>
+    <string name="chat_tool_collapsed">工具结果已折叠，点击展开</string>
+</resources>

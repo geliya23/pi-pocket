@@ -58,8 +58,9 @@ jobs:
           import pathlib, sys
           p = pathlib.Path(sys.argv[1])
           text = p.read_text()
-          assert 'version = "0.1.0"' in text
-          p.write_text(text.replace('version = "0.1.0"', 'version = "0.0.9"', 1))
+          version = pathlib.Path('VERSION').read_text().strip()
+          assert f'version = "{version}"' in text
+          p.write_text(text.replace(f'version = "{version}"', 'version = "0.0.9"', 1))
           PY
           cargo build --manifest-path "$RUNNER_TEMP/acceptance-src/server/Cargo.toml" --target-dir server/target
           cp server/target/debug/pi-pocket-server "$RUNNER_TEMP/old-server"

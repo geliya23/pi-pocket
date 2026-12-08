@@ -2,7 +2,7 @@
 
 ## 安装
 
-从 [GitHub 最新 Release](https://github.com/geliya23/pi-pocket/releases/latest) 下载 `pi-pocket-0.1.0.apk`，不要安装 CI 的 debug APK。Android 8.0+；无需 WebView 或额外伴随应用。首次安装按系统提示授权安装未知来源应用。
+从 [GitHub 最新 Release](https://github.com/geliya23/pi-pocket/releases/latest) 下载 `pi-pocket-0.1.1.apk`，不要安装 CI 的 debug APK。Android 8.0+；无需 WebView 或额外伴随应用。首次安装按系统提示授权安装未知来源应用。
 
 应用签名证书 SHA-256：
 
@@ -14,12 +14,13 @@ Release 同时提供精确字节签名的 manifest、DER 签名和校验和。�
 
 ## 首次连接
 
-1. 打开 Settings。
-2. Base URL 填 `https://pi-pocket.finchina.qzz.io`，不要追加 `/api` 或 WebSocket 路径。
-3. 填主机管理员私下提供的 **connection token**。
-4. 需要管理服务端更新时，再填不同的 **admin token**；只聊天不必分发管理员令牌。
-5. 点 **Save**。子更新页面使用已保存设置，不使用尚未保存的输入。
-6. 选择 Workspace 项目、新建会话，再选择可用模型并发消息。
+1. 点首页 **连接我的 Pi**，或右上角设置按钮。
+2. 服务器地址填 `https://pi-pocket.finchina.qzz.io`，不要追加 `/api` 或 WebSocket 路径。
+3. 填主机管理员私下提供的 **连接令牌（connection token）**，不要添加 `Bearer ` 前缀。主机管理员可在自己终端读取 `/etc/pi-pocket/connection-token`；不要读取 cloudflared 的 Tunnel token 来配对手机。
+4. 点 **检测当前输入**，查看网络、HTTPS、令牌和工作空间检测结果。此按钮不会保存尚未确认的输入。
+5. 点 **保存并连接**，再点 **选择工作空间** → **我的工作空间** → **开始新对话** 或选择已有对话。服务器已连通但未选会话时，尚不能发送消息，首页会明确说明下一步。
+6. 实时连接就绪后选择可用模型并发消息。若仍失败，点首页 **检测** 查看中文原因，不需要凭灰色发送按钮猜测。
+7. 管理服务端更新时才在高级设置填写不同的 **管理员令牌（admin token）**；只聊天不必分发管理员令牌。更新页面使用已保存设置。
 
 不要将令牌放到 URL、截图、GitHub Issue 或公开聊天。此部署明确复用主机 root 环境：配对客户端可令代理执行 root 权限任务，令牌不是文件系统沙箱。当前固定域名已改为 Cloudflare Tunnel 回源，不要求服务器公网入站端口；手机不需要安装 cloudflared、VPN 或 Origin CA。连接失败时先检查主机的 `pi-pocket-tunnel.service` 与网关状态，不要关闭 TLS 校验。
 
@@ -34,21 +35,21 @@ Release 同时提供精确字节签名的 manifest、DER 签名和校验和。�
 
 ## 检测 Android GitHub Release / OTA
 
-Settings → **Android app update** → **Check signed stable release**。
+设置 → **检查应用更新** → **检查签名正式版**。
 
-初版安装 code=1，最新版本同为 0.1.0/code=1 时，正常显示 **Up to date (0.1.0)**，下载/安装按钮禁用。这不表示已做过一次跨版本升级；后续更高 code 的正式 Release 才会触发更新。
+0.1.1 的安装版本号为 code=2，使用与 0.1.0 相同的签名，可覆盖安装并保留设置。已是最新版时显示 **当前已是最新版本**，下载/安装按钮禁用。必须检测到更高 code 的正式 Release 才会触发更新。
 
-出现兼容的新版本后：**Download** → **Install verified APK** → Android 未知来源授权 → 返回应用再次安装 → 应用与系统双重确认。不静默安装。前台下载切后台会取消，不支持断点续传，应用进程退出后需重新检查/下载。
+出现兼容的新版本后：**下载更新** → **安装已验证的更新** → Android 未知来源授权 → 返回应用再次安装 → 应用与系统双重确认。不静默安装。前台下载切后台会取消，不支持断点续传，应用进程退出后需重新检查/下载。
 
 ## 服务端受控 OTA
 
-Settings → **Server OTA (admin)**：
+设置 → **管理服务端更新**：
 
-1. **Check server release**，然后 **Refresh release information**。
-2. 有兼容的新稳定版时 **Download**。
-3. **Refresh status** 确认 `downloaded`。
-4. **Apply** 并明确确认目标版本。
-5. 手动刷新观察 `waitingForIdle` → `applying` → `healthy`；新版本启动/探测失败会尝试恢复为 `rolledBack`。
+1. **检查服务端新版本**，然后 **刷新版本信息**。
+2. 有兼容的新稳定版时 **下载服务端更新**。
+3. **刷新更新状态** 确认「已下载」。
+4. **应用已下载的更新** 并明确确认目标版本。
+5. 手动刷新观察「等待任务结束」→「正在应用」→「更新成功」；新版本启动/探测失败会尝试恢复为「已回滚」。
 
 服务端先下载再等 Pi 真正空闲；独立 systemd oneshot 切换版本并探测。更新结束、oneshot 完全退出前不接受下一次更新操作。不会顺带升级 Pi Coding Agent。初版 0.1.0 不允许原版本覆盖或降级。
 

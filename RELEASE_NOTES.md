@@ -1,15 +1,20 @@
-## Pi Pocket 0.1.0 — initial preview
+## Pi Pocket 0.1.1 — 中文界面与连接引导重做
 
-Native Kotlin/Android Views client and a small Rust bridge for Pi Coding Agent 1.8.0+.
+- 重新设计原生 Android 聊天界面：暖白／青绿配色、深色模式、紧凑页头、圆角输入区，以及区分用户／助手／工具的消息布局。
+- 中文界面覆盖设置、会话、模型、图片、应用更新与主要运行状态。
+- 首次连接提供明确空态引导：服务器连通后选择工作空间、新建或继续会话，不再把「尚未选会话」表现成空白的连接失败。
+- 新增连接检测和可读的网络、令牌、TLS、HTTP、WebSocket 错误原因；可测试尚未保存的输入，不在诊断中显示令牌。
+- 固定地址 `https://pi-pocket.finchina.qzz.io` 使用持久 Cloudflare Named Tunnel 回源，不依赖服务器公网入站 8443。
+- 保留前台连接、断线不自动重发不确定指令、图片总量限制、固定公钥 OTA 验签与服务端受控更新回滚。
 
-- Authenticated HTTPS/WSS, encrypted on-device tokens, configured projects and persisted Pi sessions.
-- Streaming chat/tools, model selection, image uploads and reconnect without automatic prompt replay.
-- Signed release manifest, hash/certificate checks, Android user-confirmed APK updates.
-- Separate administrator token for server update check/download/apply; idle drain and rollback.
-- All Android and Rust builds run on GitHub Actions, not on the target host.
+### 安装与兼容
 
-**Security:** this deployment intentionally reuses the host root account. A paired client can run root-level agent tasks. Tokens are not a filesystem sandbox. Do not distribute connection/admin tokens publicly.
+下载 `pi-pocket-0.1.1.apk`（Android 8.0+，versionCode 2），可用原签名覆盖安装 0.1.0，已有连接设置会保留。已安装用户也可在应用更新中检查正式 Release。
 
-**Preview limitations:** real-device Android interaction/PSS and live-provider inference require your device/provider credentials. APK installation always requires Android confirmation. Server does not upgrade Pi itself.
+服务端协议保持 v1，Android 0.1.1 兼容现有服务端 0.1.0，不要求为界面升级重启服务器。服务端 0.1.1 资产同步版本，无新的协议改动。
 
-Download `pi-pocket-0.1.0.apk` on Android. `release-manifest.json` + `release-manifest.sig` provide an ECDSA P-256 trust chain; checksums alone are not authentication.
+### 验证边界
+
+编译、测试和签名均在 GitHub Actions 完成；模拟器截图用于界面与引导验收，不代替每种真机、字体缩放、厂商系统、生命周期及 PackageInstaller 验证。真实提供商推理仍需要用户在主机 Pi 中配置登录。
+
+**安全提示：**此部署复用主机 root 环境。持有连接令牌的客户端可以发起 root 权限代理任务，令牌不是文件系统沙箱。不要公开连接令牌或管理员令牌。应用只通过 Android 系统确认安装，不静默更新。

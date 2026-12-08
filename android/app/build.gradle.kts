@@ -7,7 +7,7 @@ val copyReleaseTrust by tasks.registering(Copy::class) {
 android {
     namespace = "io.github.geliya23.pipocket"
     compileSdk = 35
-    defaultConfig { applicationId = "io.github.geliya23.pipocket"; minSdk = 26; targetSdk = 35; versionCode = rootProject.file("../VERSION_CODE").readText().trim().toInt(); versionName = rootProject.file("../VERSION").readText().trim() }
+    defaultConfig { applicationId = "io.github.geliya23.pipocket"; minSdk = 26; targetSdk = 35; versionCode = rootProject.file("../VERSION_CODE").readText().trim().toInt(); versionName = rootProject.file("../VERSION").readText().trim(); testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     signingConfigs {
         create("release") {
             System.getenv("ANDROID_KEYSTORE_PATH")?.let { storeFile = file(it) }
@@ -36,4 +36,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

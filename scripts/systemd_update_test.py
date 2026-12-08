@@ -26,6 +26,9 @@ def main():
     parser.add_argument('--new', type=pathlib.Path, required=True)
     parser.add_argument('--fixture', type=pathlib.Path, required=True)
     args = parser.parse_args()
+    version = run(str(args.new.resolve()), '--version').strip().removeprefix('pi-pocket-server ')
+    major, minor, patch = map(int, version.split('.'))
+    broken_version = f'{major}.{minor}.{patch + 1}'
     if os.geteuid() != 0:
         raise SystemExit('Requires sudo on a DISPOSABLE GitHub runner')
     if pathlib.Path('/opt/pi-pocket').exists() or pathlib.Path('/etc/systemd/system/pi-pocket.service').exists():
@@ -97,11 +100,11 @@ def main():
                     time.sleep(.25)
                 raise RuntimeError('timed out waiting for ' + expected)
 
-            stage('0.1.0', args.new)
-            api('updates/apply', dict(version='0.1.0', confirm=True), admin=True)
+            stage(version, args.new)
+            api('updates/apply', dict(version=version, confirm=True), admin=True)
             await_state('healthy')
-            assert api('info')['serverVersion'] == '0.1.0'
-            assert (root / 'current').resolve() == releases / '0.1.0'
+            assert api('info')['serverVersion'] == version
+            assert (root / 'current').resolve() == releases / version
             # Terminal HTTP state can precede oneshot cleanup/process exit.
             for _ in range(100):
                 if run('systemctl', 'show', '--property=ActiveState', '--value', 'pi-pocket-update.service').strip() == 'inactive':
@@ -110,17 +113,17 @@ def main():
                 time.sleep(.1)
             else:
                 raise RuntimeError('successful updater did not exit cleanly')
-            print('PASS signed upgrade 0.0.9 -> 0.1.0, real systemd restart + Pi startup probe', flush=True)
+            print(f'PASS signed upgrade 0.0.9 -> {version}, real systemd restart + Pi startup probe', flush=True)
             # A signed fixture passes --version but deliberately cannot serve. Test key only.
             broken = temp / 'broken-server'
-            broken.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "pi-pocket-server 0.1.1"; exit 0; fi\nexit 1\n')
+            broken.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "pi-pocket-server {broken_version}"; exit 0; fi\nexit 1\n')
             broken.chmod(0o755)
-            stage('0.1.1', broken)
-            api('updates/apply', dict(version='0.1.1', confirm=True), admin=True)
+            stage(broken_version, broken)
+            api('updates/apply', dict(version=broken_version, confirm=True), admin=True)
             await_state('rolledBack', seconds=120)
-            assert api('info')['serverVersion'] == '0.1.0'
-            assert (root / 'current').resolve() == releases / '0.1.0'
-            print('PASS unhealthy signed 0.1.1 fixture rolled back to healthy 0.1.0', flush=True)
+            assert api('info')['serverVersion'] == version
+            assert (root / 'current').resolve() == releases / version
+            print(f'PASS unhealthy signed {broken_version} fixture rolled back to healthy {version}', flush=True)
         except Exception:
             for unit in ['pi-pocket.service', 'pi-pocket-update.service']:
                 print(run('journalctl', '-u', unit, '--no-pager', '-n', '50'))

@@ -1,12 +1,17 @@
 package io.github.geliya23.pipocket
 
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -16,21 +21,78 @@ class ChatAdapter : ListAdapter<ChatRow, ChatAdapter.Holder>(object : DiffUtil.I
     override fun areContentsTheSame(a: ChatRow, b: ChatRow) = a == b
 }) {
     private val expanded = linkedSetOf<String>()
-    class Holder(val text: TextView) : RecyclerView.ViewHolder(text)
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder = Holder(TextView(parent.context).apply {
-        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        setPadding(16, 18, 16, 18); textSize = 15f; setTextIsSelectable(true)
-    })
+    class Holder(val root: LinearLayout, val card: LinearLayout, val label: TextView, val text: TextView) : RecyclerView.ViewHolder(root)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val context = parent.context
+        fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(0, dp(5), 0, dp(5))
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val label = TextView(context).apply {
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = .04f
+        }
+        val text = TextView(context).apply {
+            textSize = 15f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextIsSelectable(true)
+            setPadding(0, dp(5), 0, 0)
+        }
+        card.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(text, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(card)
+        return Holder(root, card, label, text)
+    }
+
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val row = getItem(position)
-        val prefix = if (row.tool) "${if (row.running) "◌" else "✓"} ${row.role} · tap to ${if (row.id in expanded) "fold" else "expand"}" else row.role.replaceFirstChar { it.uppercase() }
-        holder.text.text = Markdown.render(prefix + if (row.tool && row.id !in expanded) "" else "\n" + row.text)
-        holder.text.contentDescription = if (row.tool && row.id !in expanded) "$prefix. Tool result collapsed." else null
-        holder.text.setOnClickListener(if (row.tool) android.view.View.OnClickListener {
+        val context = holder.itemView.context
+        fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
+        fun color(id: Int) = ContextCompat.getColor(context, id)
+        val isUser = row.role == "user"
+        val isExpanded = row.id in expanded
+        val horizontalMargin = if (row.tool) 0 else dp(24)
+        holder.card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = if (isUser) Gravity.END else Gravity.START
+            marginStart = if (isUser) horizontalMargin else 0
+            marginEnd = if (isUser) 0 else horizontalMargin
+        }
+        holder.card.background = GradientDrawable().apply {
+            cornerRadius = dp(if (row.tool) 12 else 18).toFloat()
+            setColor(color(when { row.tool -> R.color.pocket_tool; isUser -> R.color.pocket_user; else -> R.color.pocket_surface }))
+            if (!isUser && !row.tool) setStroke(dp(1), color(R.color.pocket_line))
+        }
+        holder.label.setTextColor(color(if (isUser) R.color.pocket_primary else R.color.pocket_muted))
+        holder.text.setTextColor(color(R.color.pocket_text))
+        holder.label.text = when {
+            row.tool -> "${if (row.running) "◌" else "✓"} ${row.role}  ·  ${context.getString(if (row.running) R.string.chat_tool_running else R.string.chat_tool_complete)}  ·  ${context.getString(if (isExpanded) R.string.chat_tool_fold else R.string.chat_tool_expand)}"
+            isUser -> context.getString(R.string.chat_role_user)
+            row.role == "assistant" -> context.getString(R.string.chat_role_assistant)
+            row.role == "system" -> context.getString(R.string.chat_role_system)
+            else -> row.role
+        }
+        holder.text.text = Markdown.render(row.text)
+        holder.text.visibility = if (row.tool && !isExpanded) View.GONE else View.VISIBLE
+        holder.card.minimumHeight = if (row.tool) dp(48) else 0
+        holder.card.contentDescription = if (row.tool && !isExpanded) "${row.role}，${context.getString(R.string.chat_tool_collapsed)}" else null
+        val toggle = if (row.tool) View.OnClickListener {
             if (!expanded.add(row.id)) expanded.remove(row.id)
             while (expanded.size > EventReducer.MAX_ROWS) expanded.remove(expanded.first())
-            val index = currentList.indexOfFirst { it.id == row.id }; if (index >= 0) notifyItemChanged(index)
-        } else null)
+            val index = currentList.indexOfFirst { it.id == row.id }
+            if (index >= 0) notifyItemChanged(index)
+        } else null
+        holder.card.setOnClickListener(toggle)
+        holder.label.setOnClickListener(toggle)
+        holder.card.isFocusable = row.tool
+        holder.label.isFocusable = false
     }
 }
 /** Safe textual Markdown baseline: source remains readable; no remote image fetch or HTML execution. */
