@@ -207,7 +207,7 @@ object EventReducer {
         var busy = base.busy
         var activeId = base.activeMessageId
         var activeRole = base.activeMessageRole
-        var status = base.status
+        val status = base.status
         fun upsert(row: ChatRow) {
             val index = rows.indexOfFirst { it.id == row.id }
             rows = if (index < 0) rows + row else rows.toMutableList().also { it[index] = row }
@@ -289,9 +289,9 @@ object EventReducer {
                     upsert(row)
                 }
             }
-            "response" -> {
-                if (!r.flag("success")) status = "指令未能执行，请检查连接后重试。"
-            }
+            // Command receipts belong to the ViewModel's correlated outbox/status.
+            // Do not overwrite task status: rejected != not executed when acceptance is uncertain,
+            // and a generic error here would survive a later successful command indefinitely.
         }
         // Bridge authority includes queued work/compaction; native settled alone may precede queued work.
         (event["settled"] as? JsonPrimitive)?.booleanOrNull?.let { busy = !it }

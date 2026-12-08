@@ -122,6 +122,7 @@ class RuntimeAcceptanceTest {
             assertEquals("User start/end must be one bubble", 1, answered.conversation.rows.count { it.role == "user" && it.text == "消息生命周期测试" })
             assertTrue("Accepted response clears draft only after acknowledgement", answered.draftText.isEmpty())
             waitText("协议 fixture 回答")
+            assertTrue("Earlier rejection must not leave stale task failure text", device.wait(Until.gone(By.textContains("指令未能执行")), 8_000))
             shot("01-runtime-fixture-chat.png")
 
             // Hold the server busy; a normal UI send must become steer rather than rejected prompt.

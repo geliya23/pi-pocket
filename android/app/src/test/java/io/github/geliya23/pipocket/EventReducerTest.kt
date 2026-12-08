@@ -119,6 +119,16 @@ class EventReducerTest {
         assertFalse(rows.single().text.contains("secret"))
     }
 
+    @Test fun commandReceiptsDoNotInventOrLeaveStaleTaskFailures() {
+        val uncertain = EventReducer.reduce(Conversation(), event(1, """{"type":"response","id":"cmd","command":"prompt","success":false,"uncertain":true}"""))
+        assertNull("Uncertain receipt cannot claim that work was not executed", uncertain.status)
+        val rejected = EventReducer.reduce(uncertain, event(2, """{"type":"response","command":"prompt","success":false}"""))
+        val accepted = EventReducer.reduce(rejected, event(3, """{"type":"response","command":"prompt","success":true}"""))
+        assertNull("Correlated command errors are owned by VM, not sticky task status", accepted.status)
+        val compacting = Conversation(compacting = true, status = "正在整理上下文…")
+        assertEquals(compacting.status, EventReducer.reduce(compacting, event(1, """{"type":"response","command":"get_state","success":true}""")).status)
+    }
+
     @Test fun queueCompactionAndRetryExposeSafeStatus() {
         var state = EventReducer.reduce(Conversation(), parseObject("""{"type":"rpc","seq":1,"settled":false,"record":{"type":"queue_update","steering":[{}],"followUp":[{},{}]}}"""))
         assertTrue(state.busy); assertEquals(1, state.queueSteering); assertEquals(2, state.queueFollowUp)

@@ -113,3 +113,6 @@ jobs:
         run: |
           python3 scripts/check_versions.py
           python3 -m unittest discover -s scripts/tests -v
+          node --check scripts/real_task_acceptance.mjs
+          node scripts/real_task_acceptance.mjs --self-test
+          node -e 'const r=require("node:child_process").spawnSync(process.execPath,["scripts/real_task_acceptance.mjs"],{encoding:"utf8"});const j=JSON.parse(r.stdout);if(r.status!==2||r.stderr||j.classification!=="inference_not_allowed"||Object.values(j.stages).some(Boolean))process.exit(1);'
