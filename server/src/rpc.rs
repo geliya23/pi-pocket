@@ -1360,71 +1360,113 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"user\",\"content\":\"b\"}}\n",
             "{\"type\":\"custom\",\"id\":\"disk-last\",\"parentId\":\"b\"}\n"
         )).await.unwrap();
-        let serve = crate::history::history(history_request(&path,&manager,&active,None,None));
+        let serve = crate::history::history(history_request(&path, &manager, &active, None, None));
         let responder = async {
             let outgoing = next_history(&mut rx).await;
-            assert_eq!(outgoing.record["type"],"get_session_stats");
-            history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+            assert_eq!(outgoing.record["type"], "get_session_stats");
+            history_reply(
+                &active,
+                &outgoing,
+                json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}),
+            );
             for leaf in ["b", "b"] {
                 let outgoing = next_history(&mut rx).await;
-                assert_eq!(outgoing.record["since"],"disk-last");
-                history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
+                assert_eq!(outgoing.record["since"], "disk-last");
+                history_reply(&active, &outgoing, json!({"entries":[],"leafId":leaf}));
             }
             let outgoing = next_history(&mut rx).await;
-            assert_eq!(outgoing.record["type"],"get_session_stats");
-            history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+            assert_eq!(outgoing.record["type"], "get_session_stats");
+            history_reply(
+                &active,
+                &outgoing,
+                json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}),
+            );
         };
-        let (first,()) = tokio::join!(serve,responder);
+        let (first, ()) = tokio::join!(serve, responder);
         let first = first.unwrap();
-        assert_eq!(first["items"][0]["id"],"b");
-        let serve = crate::history::history(history_request(&path,&manager,&active,first["nextCursor"].as_str(),first["branchId"].as_str()));
+        assert_eq!(first["items"][0]["id"], "b");
+        let serve = crate::history::history(history_request(
+            &path,
+            &manager,
+            &active,
+            first["nextCursor"].as_str(),
+            first["branchId"].as_str(),
+        ));
         let responder = async {
             let outgoing = next_history(&mut rx).await;
-            history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+            history_reply(
+                &active,
+                &outgoing,
+                json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}),
+            );
             let outgoing = next_history(&mut rx).await;
-            history_reply(&active,&outgoing,json!({"entries":[],"leafId":"a"}));
+            history_reply(&active, &outgoing, json!({"entries":[],"leafId":"a"}));
         };
-        let (changed,()) = tokio::join!(serve,responder);
-        assert_eq!(changed.unwrap_err(),crate::history::HistoryError::Changed);
-        for leaf in [json!("a"),Value::Null] {
-            let serve = crate::history::history(history_request(&path,&manager,&active,None,None));
+        let (changed, ()) = tokio::join!(serve, responder);
+        assert_eq!(changed.unwrap_err(), crate::history::HistoryError::Changed);
+        for leaf in [json!("a"), Value::Null] {
+            let serve =
+                crate::history::history(history_request(&path, &manager, &active, None, None));
             let responder = async {
                 let outgoing = next_history(&mut rx).await;
-                history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+                history_reply(
+                    &active,
+                    &outgoing,
+                    json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}),
+                );
                 let outgoing = next_history(&mut rx).await;
-                history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
+                history_reply(&active, &outgoing, json!({"entries":[],"leafId":leaf}));
                 let outgoing = next_history(&mut rx).await;
-                history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
+                history_reply(&active, &outgoing, json!({"entries":[],"leafId":leaf}));
                 let outgoing = next_history(&mut rx).await;
-                history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+                history_reply(
+                    &active,
+                    &outgoing,
+                    json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}),
+                );
             };
-            let (page,()) = tokio::join!(serve,responder);
+            let (page, ()) = tokio::join!(serve, responder);
             let page = page.unwrap();
-            if leaf.is_null() { assert!(page["items"].as_array().unwrap().is_empty()); }
-            else { assert_eq!(page["items"][0]["id"],"a"); }
+            if leaf.is_null() {
+                assert!(page["items"].as_array().unwrap().is_empty());
+            } else {
+                assert_eq!(page["items"][0]["id"], "a");
+            }
             assert!(page["nextCursor"].is_null());
         }
     }
 
     #[tokio::test]
     async fn no_anchor_uses_only_verified_zero_raw_message_statistics() {
-        let (dir,active,mut rx) = ui_active().await;
-        let manager = history_manager(dir.path(),active.clone()).await;
+        let (dir, active, mut rx) = ui_active().await;
+        let manager = history_manager(dir.path(), active.clone()).await;
         let path = dir.path().join("not-yet-persisted.jsonl");
         let request = || crate::history::HistoryRequest {
-            path:&path,project:"test",session:"session",before:None,branch_id:None,
-            limit:50,seq:0,manager:&manager,active:Some(active.clone()),media:&manager.media,
+            path: &path,
+            project: "test",
+            session: "session",
+            before: None,
+            branch_id: None,
+            limit: 50,
+            seq: 0,
+            manager: &manager,
+            active: Some(active.clone()),
+            media: &manager.media,
         };
         let serve = crate::history::history(request());
         let responder = async {
             for _ in 0..2 {
                 let outgoing = next_history(&mut rx).await;
-                assert_eq!(outgoing.record["type"],"get_session_stats");
+                assert_eq!(outgoing.record["type"], "get_session_stats");
                 assert!(outgoing.record.get("since").is_none());
-                history_reply(&active,&outgoing,json!({"totalMessages":0,"sessionId":"native-id","sessionFile":path}));
+                history_reply(
+                    &active,
+                    &outgoing,
+                    json!({"totalMessages":0,"sessionId":"native-id","sessionFile":path}),
+                );
             }
         };
-        let (empty,()) = tokio::join!(serve,responder);
+        let (empty, ()) = tokio::join!(serve, responder);
         let empty = empty.unwrap();
         assert!(empty["items"].as_array().unwrap().is_empty());
         assert!(empty["nextCursor"].is_null());
@@ -1433,70 +1475,114 @@ mod tests {
         let responder = async {
             let outgoing = next_history(&mut rx).await;
             // A zero projected context count cannot override nonzero raw history.
-            history_reply(&active,&outgoing,json!({"totalMessages":1,"messageCount":0,"sessionId":"native-id","sessionFile":path}));
+            history_reply(
+                &active,
+                &outgoing,
+                json!({"totalMessages":1,"messageCount":0,"sessionId":"native-id","sessionFile":path}),
+            );
         };
-        let (not_empty,()) = tokio::join!(serve,responder);
-        assert_eq!(not_empty.unwrap_err(),crate::history::HistoryError::Unavailable);
+        let (not_empty, ()) = tokio::join!(serve, responder);
+        assert_eq!(
+            not_empty.unwrap_err(),
+            crate::history::HistoryError::Unavailable
+        );
     }
 
     #[tokio::test]
     async fn active_history_rejects_nonempty_suffix_unknown_leaf_and_reopened_generation() {
-        let (dir,active,mut rx) = ui_active().await;
-        let manager = history_manager(dir.path(),active.clone()).await;
+        let (dir, active, mut rx) = ui_active().await;
+        let manager = history_manager(dir.path(), active.clone()).await;
         let path = dir.path().join("history.jsonl");
         tokio::fs::write(&path,"{\"type\":\"session\",\"version\":3,\"id\":\"native\"}\n{\"type\":\"custom\",\"id\":\"last\",\"parentId\":null}\n").await.unwrap();
         for case in 0..3 {
             let serve = crate::history::history(crate::history::HistoryRequest {
-                path:&path,project:"test",session:"session",before:None,branch_id:None,
-                limit:50,seq:0,manager:&manager,active:Some(active.clone()),media:&manager.media,
+                path: &path,
+                project: "test",
+                session: "session",
+                before: None,
+                branch_id: None,
+                limit: 50,
+                seq: 0,
+                manager: &manager,
+                active: Some(active.clone()),
+                media: &manager.media,
             });
             let responder = async {
                 let outgoing = next_history(&mut rx).await;
-                assert_eq!(outgoing.record["type"],"get_session_stats");
-                history_reply(&active,&outgoing,json!({"totalMessages":1,"sessionId":"native","sessionFile":path}));
+                assert_eq!(outgoing.record["type"], "get_session_stats");
+                history_reply(
+                    &active,
+                    &outgoing,
+                    json!({"totalMessages":1,"sessionId":"native","sessionFile":path}),
+                );
                 match case {
                     0 => {
                         let outgoing = next_history(&mut rx).await;
-                        history_reply(&active,&outgoing,json!({"entries":[{"id":"new"}],"leafId":"last"}));
+                        history_reply(
+                            &active,
+                            &outgoing,
+                            json!({"entries":[{"id":"new"}],"leafId":"last"}),
+                        );
                     }
                     1 => {
                         let outgoing = next_history(&mut rx).await;
-                        history_reply(&active,&outgoing,json!({"entries":[],"leafId":"unknown"}));
+                        history_reply(&active, &outgoing, json!({"entries":[],"leafId":"unknown"}));
                     }
                     _ => {
-                        let (_other_dir,reopened,_other_rx) = ui_active().await;
-                        assert_ne!(active.history_generation,reopened.history_generation);
+                        let (_other_dir, reopened, _other_rx) = ui_active().await;
+                        assert_ne!(active.history_generation, reopened.history_generation);
                         *manager.active.lock().await = Some(reopened);
-                        for _ in 0..3 {
+                        for _ in 0..2 {
                             let outgoing = next_history(&mut rx).await;
-                            history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));
+                            assert_eq!(outgoing.record["type"], "get_entries");
+                            history_reply(
+                                &active,
+                                &outgoing,
+                                json!({"entries":[],"leafId":"last"}),
+                            );
                         }
+                        let outgoing = next_history(&mut rx).await;
+                        assert_eq!(outgoing.record["type"], "get_session_stats");
+                        history_reply(
+                            &active,
+                            &outgoing,
+                            json!({"totalMessages":1,"sessionId":"native","sessionFile":path}),
+                        );
                     }
                 }
             };
-            let (result,()) = tokio::join!(serve,responder);
-            assert_eq!(result.unwrap_err(),crate::history::HistoryError::Changed);
+            let (result, ()) = tokio::join!(serve, responder);
+            assert_eq!(result.unwrap_err(), crate::history::HistoryError::Changed);
         }
     }
 
     #[tokio::test]
     async fn active_history_rejects_disk_append_during_leaf_probe() {
-        let (dir,active,mut rx) = ui_active().await;
-        let manager = history_manager(dir.path(),active.clone()).await;
+        let (dir, active, mut rx) = ui_active().await;
+        let manager = history_manager(dir.path(), active.clone()).await;
         let path = dir.path().join("history.jsonl");
         let original = "{\"type\":\"session\",\"version\":3,\"id\":\"native\"}\n{\"type\":\"custom\",\"id\":\"last\",\"parentId\":null}\n";
-        tokio::fs::write(&path,original).await.unwrap();
-        let serve = crate::history::history(history_request(&path,&manager,&active,None,None));
+        tokio::fs::write(&path, original).await.unwrap();
+        let serve = crate::history::history(history_request(&path, &manager, &active, None, None));
         let responder = async {
             let outgoing = next_history(&mut rx).await;
-            assert_eq!(outgoing.record["type"],"get_session_stats");
-            history_reply(&active,&outgoing,json!({"totalMessages":0,"sessionId":"native","sessionFile":path}));
+            assert_eq!(outgoing.record["type"], "get_session_stats");
+            history_reply(
+                &active,
+                &outgoing,
+                json!({"totalMessages":0,"sessionId":"native","sessionFile":path}),
+            );
             let outgoing = next_history(&mut rx).await;
-            tokio::fs::write(&path,format!("{original}{{\"type\":\"custom\",\"id\":\"new\",\"parentId\":\"last\"}}\n")).await.unwrap();
-            history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));
+            tokio::fs::write(
+                &path,
+                format!("{original}{{\"type\":\"custom\",\"id\":\"new\",\"parentId\":\"last\"}}\n"),
+            )
+            .await
+            .unwrap();
+            history_reply(&active, &outgoing, json!({"entries":[],"leafId":"last"}));
         };
-        let (result,()) = tokio::join!(serve,responder);
-        assert_eq!(result.unwrap_err(),crate::history::HistoryError::Changed);
+        let (result, ()) = tokio::join!(serve, responder);
+        assert_eq!(result.unwrap_err(), crate::history::HistoryError::Changed);
     }
 
     #[tokio::test]

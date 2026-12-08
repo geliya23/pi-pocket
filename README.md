@@ -52,4 +52,4 @@ node scripts/smoke.mjs https://your-host /private/connection-token /private/admi
 - `node scripts/native_bridge_ui_acceptance.mjs --server-command /absolute/path/to/pi-pocket-server --pi-command /absolute/path/to/pi`：启动独立临时 Rust 网关和真实 Pi，验证九种 UI 方法、原始请求 ID、独立回执、快照、取消及 `handled` 后权威空闲状态；无模型调用，进程组结束后才报告通过。
 - `scripts/real_task_acceptance.mjs`：需单独配置隔离临时网关并显式传 `--allow-inference`，实际读取随机挑战、修改文件、运行受限任务并核对最终答复；默认拒绝推理且不重试不确定任务。只有这层通过才记为真实模型任务成功。
 
-预览版采用可读文本而非完整 Markdown 渲染。历史窗口和流式文本有界，避免长会话无限占用内存。更完整的交互限制见客户端说明。
+当前源码已接入原生 CommonMark 文本样式和鉴权图片引用；HTML 仅显示字面文本，Markdown 远程图片不自动加载，外部链接须确认主机名。会话名称搜索、模型能力／服务器可用思考档位、可空用量统计及分支绑定历史均有界处理。源码实现与 CI 验收不等于正式发布；稳定版以 Release 为准。
