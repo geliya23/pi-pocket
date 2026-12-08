@@ -155,6 +155,20 @@ class ExtensionUiProtocolTest {
         assertNull(ui.active(now))
     }
 
+    @Test fun lostAckSnapshotPreservesExplicitAnsweredTombstoneOverMissingPendingFallback() {
+        val pending = ExtensionUiReducer.request(ready(), request("confirm", "lost-ack"), now)
+        val disconnected = pending.copy(snapshotReady = false, deliveries = mapOf(
+            "lost-ack" to ExtensionUiDelivery("transport-id", ExtensionUiDeliveryStatus.UNCERTAIN)))
+        val event = snapshot(resolved = buildJsonArray {
+            add(buildJsonObject { put("requestId", "lost-ack"); put("status", "answered") })
+        })
+        val reconciled = ExtensionUiReducer.snapshot(disconnected, event, now)
+        assertEquals("answered", reconciled.resolved["lost-ack"])
+        assertFalse(reconciled.pending.containsKey("lost-ack"))
+        assertEquals(ExtensionUiDeliveryStatus.UNCERTAIN, reconciled.deliveries["lost-ack"]?.status)
+        assertNull(reconciled.active(now))
+    }
+
     @Test fun duplicateRequestsDoNotReopenOrDuplicateOneWaySuggestions() {
         val dialog = request("select")
         var ui = ExtensionUiReducer.request(ready(), dialog, now)

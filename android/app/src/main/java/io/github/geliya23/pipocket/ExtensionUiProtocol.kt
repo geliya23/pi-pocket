@@ -147,7 +147,10 @@ object ExtensionUiReducer {
             if (id.isNotBlank() && id.length <= 128 && status in setOf("answered", "expired", "unavailable")) terminal = terminal + (id to status)
         }
         val ids = items.map { it.id }.toSet()
-        old.pending.keys.filter { it !in ids }.forEach { terminal = terminal + (it to "unavailable") }
+        // Explicit server tombstones outrank the fallback for disappeared pending items.
+        // In particular, a lost-ACK answer may still be pending locally when reconnect
+        // reports answered; do not overwrite that authoritative outcome as unavailable.
+        old.pending.keys.filter { it !in ids && it !in terminal }.forEach { terminal = terminal + (it to "unavailable") }
         var result = old.copy(snapshotReady = true, pending = emptyMap(), resolved = bounded(terminal), notice = "扩展交互已同步；回复仅保证桥接接收，最终结果以会话事件为准。")
         items.forEach { result = request(result, it, now) }
         if (presentation != null) {

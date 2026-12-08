@@ -1,7 +1,7 @@
 use crate::{
     config::{private_dir, Config, Result, MAX_FRAME, MAX_IMAGE},
-    storage::{self, Frame},
     extension_ui::{self as ui, Bridge as UiBridge, Pending as UiPending},
+    storage::{self, Frame},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -358,12 +358,19 @@ impl Active {
     // snapshots and request/resolution ordering cannot resurrect a just-resolved dialog.
     async fn ui_resolved(&self, state: &mut UiBridge, id: &str, status: &'static str) {
         state.remember(id, status);
-        self.emit(json!({"type":"extension_ui_resolved","requestId":id,"status":status})).await;
+        self.emit(json!({"type":"extension_ui_resolved","requestId":id,"status":status}))
+            .await;
     }
     fn queue_ui(&self, record: Value) -> bool {
-        let Ok(permit) = self.tx.try_reserve() else { return false; };
+        let Ok(permit) = self.tx.try_reserve() else {
+            return false;
+        };
         let id = record["id"].as_str().unwrap_or("").to_string();
-        permit.send(Outgoing { id, record, attachments: vec![] });
+        permit.send(Outgoing {
+            id,
+            record,
+            attachments: vec![],
+        });
         true
     }
     async fn cancel_ui(&self, id: &str) {
@@ -382,12 +389,21 @@ impl Active {
             }
             return;
         }
-        let Some(id) = ui::request_id(raw) else { return; };
+        let Some(id) = ui::request_id(raw) else {
+            return;
+        };
         let mut state = self.pending_ui.lock().await;
         // A repeated stdout frame must not cancel or replace the original pending dialog.
-        if state.pending.contains_key(id) { return; }
-        let bytes = projected.as_ref().and_then(|v| serde_json::to_vec(v).ok()).map(|v| v.len());
-        let unavailable = projected.is_none() || state.seen(id) || self.exited.load(Ordering::SeqCst)
+        if state.pending.contains_key(id) {
+            return;
+        }
+        let bytes = projected
+            .as_ref()
+            .and_then(|v| serde_json::to_vec(v).ok())
+            .map(|v| v.len());
+        let unavailable = projected.is_none()
+            || state.seen(id)
+            || self.exited.load(Ordering::SeqCst)
             || state.pending.len() >= ui::MAX_PENDING
             || bytes.is_none_or(|n| state.bytes.saturating_add(n) > ui::MAX_BYTES);
         if unavailable {
@@ -404,13 +420,23 @@ impl Active {
             return;
         }
         state.bytes += bytes;
-        state.pending.insert(id.into(), UiPending { record: record.clone(), bytes });
+        state.pending.insert(
+            id.into(),
+            UiPending {
+                record: record.clone(),
+                bytes,
+            },
+        );
         self.emit(json!({"type":"rpc","record":record})).await;
     }
     pub async fn expire_ui(&self, now: u64) {
         let mut state = self.pending_ui.lock().await;
-        let ids = state.pending.iter().filter(|(_, item)| item.record["expiresAt"].as_u64().unwrap_or(0) <= now)
-            .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let ids = state
+            .pending
+            .iter()
+            .filter(|(_, item)| item.record["expiresAt"].as_u64().unwrap_or(0) <= now)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
         for id in ids {
             state.remove(&id);
             self.cancel_ui(&id).await;
@@ -430,23 +456,37 @@ impl Active {
         self.pending_ui.lock().await.snapshot(&self.id)
     }
     pub async fn ui_response(&self, envelope: &Value) -> bool {
-        let Some((_, id, payload)) = ui::envelope(envelope) else { return false; };
+        let Some((_, id, payload)) = ui::envelope(envelope) else {
+            return false;
+        };
         self.expire_ui(ui::now_ms()).await;
         let mut state = self.pending_ui.lock().await;
-        if self.exited.load(Ordering::SeqCst) { return false; }
-        let Some(item) = state.pending.get(id) else { return false; };
+        if self.exited.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(item) = state.pending.get(id) else {
+            return false;
+        };
         if item.record["expiresAt"].as_u64().unwrap_or(0) <= ui::now_ms() {
             drop(state);
             self.expire_ui(ui::now_ms()).await;
             return false;
         }
-        let Some(mut response) = ui::response(&item.record, payload) else { return false; };
+        let Some(mut response) = ui::response(&item.record, payload) else {
+            return false;
+        };
         // Validate + reserve + remove while locked: two sockets can never both win.
-        let Ok(permit) = self.tx.try_reserve() else { return false; };
+        let Ok(permit) = self.tx.try_reserve() else {
+            return false;
+        };
         response["type"] = json!("extension_ui_response");
         response["id"] = json!(id);
         state.remove(id);
-        permit.send(Outgoing { id: id.into(), record: response, attachments: vec![] });
+        permit.send(Outgoing {
+            id: id.into(),
+            record: response,
+            attachments: vec![],
+        });
         self.ui_resolved(&mut state, id, "answered").await;
         true // Accepted to bridge queue only, not proof that a Pi callback completed.
     }
@@ -737,9 +777,11 @@ async fn read_loop(
                     // Extension-handled prompts do not emit agent_start/agent_settled; they also
                     // need an authoritative probe rather than leaving pending_work busy forever.
                     if removed
-                        && (pending.is_empty() && (active.observed_settled.load(Ordering::SeqCst)
-                            || (record["command"] == "prompt" && record["success"] == true
-                                && record["data"]["disposition"] == "handled"))
+                        && (pending.is_empty()
+                            && (active.observed_settled.load(Ordering::SeqCst)
+                                || (record["command"] == "prompt"
+                                    && record["success"] == true
+                                    && record["data"]["disposition"] == "handled"))
                             || record.get("success").and_then(Value::as_bool) == Some(false))
                     {
                         let _ = active.tx.try_send(Outgoing {
@@ -813,15 +855,27 @@ mod tests {
         let (live, _) = broadcast::channel(64);
         let (tx, rx) = mpsc::channel(8);
         let active = Arc::new(Active {
-            id: "session".into(), project: "test".into(), opened_at: "now".into(),
-            seq: AtomicU64::new(0), settled: AtomicBool::new(true),
-            observed_settled: AtomicBool::new(true), sequence_path,
-            sequence_reserved: AtomicU64::new(reserved), exited: AtomicBool::new(false),
-            startup_ready: AtomicBool::new(true), viewers: AtomicUsize::new(0),
-            touched: Mutex::new(Instant::now()), live, replay: Mutex::new(Replay::default()),
-            pending_work: Mutex::new(HashSet::new()), pending_ui: Mutex::new(UiBridge::default()),
-            tx, stop: Mutex::new(None), journal: Mutex::new(Journal {
-                path: dir.path().join("bridge.events"), bytes: 0,
+            id: "session".into(),
+            project: "test".into(),
+            opened_at: "now".into(),
+            seq: AtomicU64::new(0),
+            settled: AtomicBool::new(true),
+            observed_settled: AtomicBool::new(true),
+            sequence_path,
+            sequence_reserved: AtomicU64::new(reserved),
+            exited: AtomicBool::new(false),
+            startup_ready: AtomicBool::new(true),
+            viewers: AtomicUsize::new(0),
+            touched: Mutex::new(Instant::now()),
+            live,
+            replay: Mutex::new(Replay::default()),
+            pending_work: Mutex::new(HashSet::new()),
+            pending_ui: Mutex::new(UiBridge::default()),
+            tx,
+            stop: Mutex::new(None),
+            journal: Mutex::new(Journal {
+                path: dir.path().join("bridge.events"),
+                bytes: 0,
             }),
         });
         (dir, active, rx)
@@ -833,10 +887,19 @@ mod tests {
     async fn ui_first_wins_snapshot_and_exact_expiration() {
         let (_dir, active, mut rx) = ui_active().await;
         active.ui_request(&json!({"id":"pi-id","method":"select","title":"T","options":["A"],"timeout":10000})).await;
-        active.ui_request(&json!({"id":"pi-id","method":"select","title":"Changed","options":["B"]})).await;
-        assert_eq!(active.pending_ui.lock().await.pending["pi-id"].record["title"], "T");
+        active
+            .ui_request(&json!({"id":"pi-id","method":"select","title":"Changed","options":["B"]}))
+            .await;
+        assert_eq!(
+            active.pending_ui.lock().await.pending["pi-id"].record["title"],
+            "T"
+        );
         assert!(rx.try_recv().is_err());
-        assert!(!active.ui_response(&ui_envelope("pi-id", json!({"value":"not-member"}))).await);
+        assert!(
+            !active
+                .ui_response(&ui_envelope("pi-id", json!({"value":"not-member"})))
+                .await
+        );
         let snapshot = active.ui_snapshot().await;
         assert_eq!(snapshot["items"][0]["id"], "pi-id");
         let a = ui_envelope("pi-id", json!({"value":"A"}));
@@ -847,36 +910,60 @@ mod tests {
         assert_eq!(written.record["id"], "pi-id");
         assert_eq!(written.record["type"], "extension_ui_response");
         assert!(rx.try_recv().is_err());
-        assert_eq!(active.ui_snapshot().await["resolved"][0]["status"], "answered");
+        assert_eq!(
+            active.ui_snapshot().await["resolved"][0]["status"],
+            "answered"
+        );
         assert!(active.settled.load(Ordering::SeqCst));
         // Reused IDs never become pending again, including replay/reconnect duplicates.
-        active.ui_request(&json!({"id":"pi-id","method":"input","title":"Again"})).await;
-        assert!(active.ui_snapshot().await["items"].as_array().unwrap().is_empty());
+        active
+            .ui_request(&json!({"id":"pi-id","method":"input","title":"Again"}))
+            .await;
+        assert!(active.ui_snapshot().await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         assert_eq!(rx.recv().await.unwrap().record, ui::cancel("pi-id"));
         active.ui_request(&json!({"id":"expires","method":"confirm","title":"T","message":"M","timeout":10000})).await;
-        let expires = active.ui_snapshot().await["items"][0]["expiresAt"].as_u64().unwrap();
+        let expires = active.ui_snapshot().await["items"][0]["expiresAt"]
+            .as_u64()
+            .unwrap();
         active.expire_ui(expires - 1).await;
         assert_eq!(active.pending_ui.lock().await.pending.len(), 1);
         active.expire_ui(expires).await;
         assert_eq!(rx.recv().await.unwrap().record, ui::cancel("expires"));
-        assert!(!active.ui_response(&ui_envelope("expires", json!({"confirmed":true}))).await);
+        assert!(
+            !active
+                .ui_response(&ui_envelope("expires", json!({"confirmed":true})))
+                .await
+        );
         assert!(active.pending_ui.lock().await.pending.is_empty());
     }
     #[tokio::test]
     async fn ui_quota_queue_full_and_exit_are_bounded() {
         let (_dir, active, mut rx) = ui_active().await;
         for i in 0..33 {
-            active.ui_request(&json!({"id":format!("q{i}"),"method":"input","title":"T"})).await;
+            active
+                .ui_request(&json!({"id":format!("q{i}"),"method":"input","title":"T"}))
+                .await;
         }
         assert_eq!(active.pending_ui.lock().await.pending.len(), 32);
         assert_eq!(rx.recv().await.unwrap().record, ui::cancel("q32"));
-        for _ in 0..8 { assert!(active.queue_ui(ui::cancel("dummy"))); }
-        assert!(!active.ui_response(&ui_envelope("q0", json!({"value":"x"}))).await);
+        for _ in 0..8 {
+            assert!(active.queue_ui(ui::cancel("dummy")));
+        }
+        assert!(
+            !active
+                .ui_response(&ui_envelope("q0", json!({"value":"x"})))
+                .await
+        );
         assert_eq!(active.pending_ui.lock().await.pending.len(), 32);
         active.clear_ui().await;
         assert!(active.pending_ui.lock().await.pending.is_empty());
         assert_eq!(active.pending_ui.lock().await.bytes, 0);
-        for _ in 0..8 { rx.recv().await.unwrap(); }
+        for _ in 0..8 {
+            rx.recv().await.unwrap();
+        }
         for i in 0..4 {
             active.ui_request(&json!({"id":format!("large{i}"),"method":"editor","title":"T","prefill":"x".repeat(65536)})).await;
         }
@@ -885,7 +972,11 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap().record, ui::cancel("large3"));
         active.ui_write_failed("large0").await;
         let snapshot = active.ui_snapshot().await;
-        assert!(snapshot["resolved"].as_array().unwrap().iter().any(|v| v["requestId"] == "large0" && v["status"] == "unavailable"));
+        assert!(snapshot["resolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["requestId"] == "large0" && v["status"] == "unavailable"));
         assert!(active.pending_work.lock().await.is_empty());
     }
     #[tokio::test]

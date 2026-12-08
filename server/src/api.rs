@@ -445,7 +445,9 @@ async fn websocket(mut socket: WebSocket, app: App, active: Arc<Active>, since: 
             }
         }
     }
-    if !send(&mut socket, &active.ui_snapshot().await).await { return; }
+    if !send(&mut socket, &active.ui_snapshot().await).await {
+        return;
+    }
     loop {
         tokio::select! {
             message=socket.recv()=>match message {

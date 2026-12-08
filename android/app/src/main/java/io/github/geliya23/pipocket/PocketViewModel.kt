@@ -68,7 +68,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             while (isActive) {
                 delay(1000)
-                if (foreground) change { it.copy(extensionUi = ExtensionUiReducer.expire(it.extensionUi, System.currentTimeMillis())) }
+                if (foreground) change { value ->
+                    val ui = ExtensionUiReducer.expire(value.extensionUi, System.currentTimeMillis())
+                    value.copy(extensionUi = ui,
+                        extensionDrafts = value.extensionDrafts.filterKeys { it in ui.pending },
+                        extensionSelections = value.extensionSelections.filterKeys { it in ui.pending })
+                }
             }
         }
         viewModelScope.launch {
@@ -435,7 +440,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         val now = System.currentTimeMillis()
         val before = state.value.extensionUi
         when (event.text("type")) {
-            "extension_ui_pending" -> change { it.copy(extensionUi = ExtensionUiReducer.snapshot(it.extensionUi, event, now)) }
+            "extension_ui_pending" -> change { value ->
+                val ui = ExtensionUiReducer.snapshot(value.extensionUi, event, now)
+                value.copy(extensionUi = ui,
+                    extensionDrafts = value.extensionDrafts.filterKeys { it in ui.pending },
+                    extensionSelections = value.extensionSelections.filterKeys { it in ui.pending })
+            }
             "extension_ui_ack", "extension_ui_rejected" -> {
                 val requestId = event.text("requestId")
                 val delivery = before.deliveries[requestId] ?: return
