@@ -1,39 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/pocket_primary</item>
-        <item name="colorPrimaryDark">@color/pocket_bg</item>
-        <item name="colorAccent">@color/pocket_primary</item>
-        <item name="colorControlNormal">@color/pocket_muted</item>
-        <item name="colorControlActivated">@color/pocket_primary</item>
-        <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@color/pocket_bg</item>
-        <item name="android:colorBackground">@color/pocket_bg</item>
-        <item name="android:textColorPrimary">@color/pocket_text</item>
-        <item name="android:textColorSecondary">@color/pocket_muted</item>
-        <item name="android:statusBarColor">@color/pocket_bg</item>
-        <item name="android:navigationBarColor">@color/pocket_bg</item>
+    <style name="AppTheme" parent="NativeAppTheme" />
+    <style name="NativeAppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/native_tint</item>
+        <item name="colorPrimaryDark">@color/native_canvas</item>
+        <item name="colorAccent">@color/native_tint</item>
+        <item name="colorControlNormal">@color/native_ink_secondary</item>
+        <item name="colorControlActivated">@color/native_tint</item>
+        <item name="android:fontFamily">@string/native_system_font</item>
+        <item name="android:windowBackground">@color/native_canvas</item>
+        <item name="android:colorBackground">@color/native_canvas</item>
+        <item name="android:textColorPrimary">@color/native_ink</item>
+        <item name="android:textColorSecondary">@color/native_ink_secondary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/native_canvas</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="buttonStyle">@style/Widget.PiPocket.Button.Outline</item>
+        <item name="alertDialogTheme">@style/NativeDialogTheme</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+    <style name="NativeDialogTheme" parent="Theme.AppCompat.DayNight.Dialog.Alert">
+        <item name="android:fontFamily">@string/native_system_font</item>
+        <item name="android:windowBackground">@drawable/bg_info_card</item>
+        <item name="android:colorBackground">@color/native_canvas</item>
+        <item name="android:textColorPrimary">@color/native_ink</item>
+        <item name="android:textColorSecondary">@color/native_ink_secondary</item>
+        <item name="colorAccent">@color/native_tint</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.PiPocket.Button.Primary</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.PiPocket.Button.Ghost</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.PiPocket.Button.Ghost</item>
+    </style>
     <style name="TextAppearance.PiPocket.Title" parent="TextAppearance.AppCompat.Title">
-        <item name="android:textSize">23sp</item><item name="android:textColor">@color/pocket_text</item><item name="android:fontFamily">sans-serif-medium</item><item name="android:letterSpacing">-0.025</item>
+        <item name="android:textSize">@dimen/native_type_title</item><item name="android:textColor">@color/native_ink</item><item name="android:fontFamily">sans-serif</item><item name="android:textStyle">bold</item>
     </style>
     <style name="TextAppearance.PiPocket.Heading" parent="TextAppearance.AppCompat.Title">
-        <item name="android:textSize">21sp</item><item name="android:textColor">@color/pocket_text</item><item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">@dimen/native_type_title</item><item name="android:textColor">@color/native_ink</item><item name="android:fontFamily">sans-serif</item><item name="android:textStyle">bold</item>
     </style>
     <style name="TextAppearance.PiPocket.Body" parent="TextAppearance.AppCompat.Body1">
-        <item name="android:textSize">14sp</item><item name="android:textColor">@color/pocket_muted</item><item name="android:lineSpacingExtra">4dp</item>
+        <item name="android:textSize">@dimen/native_type_note</item><item name="android:textColor">@color/native_ink_secondary</item><item name="android:lineSpacingExtra">4dp</item>
     </style>
     <style name="TextAppearance.PiPocket.Caption" parent="TextAppearance.AppCompat.Caption">
-        <item name="android:textSize">12sp</item><item name="android:textColor">@color/pocket_muted</item>
+        <item name="android:textSize">@dimen/native_type_note</item><item name="android:textColor">@color/native_ink_secondary</item>
     </style>
     <style name="TextAppearance.PiPocket.Status" parent="TextAppearance.AppCompat.Body2">
-        <item name="android:textSize">12sp</item><item name="android:textColor">@color/pocket_primary</item><item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:textSize">@dimen/native_type_body</item><item name="android:textColor">@color/native_ink</item><item name="android:fontFamily">sans-serif-medium</item><item name="android:lineSpacingExtra">2dp</item>
     </style>
     <style name="Widget.PiPocket.Button" parent="Widget.AppCompat.Button">
-        <item name="android:textAllCaps">false</item><item name="android:textSize">14sp</item><item name="android:fontFamily">sans-serif-medium</item><item name="android:minHeight">48dp</item><item name="android:paddingStart">14dp</item><item name="android:paddingEnd">14dp</item><item name="android:paddingTop">0dp</item><item name="android:paddingBottom">0dp</item><item name="backgroundTint">@null</item><item name="android:stateListAnimator">@null</item>
+        <item name="android:textAllCaps">false</item><item name="android:textSize">@dimen/native_type_body</item><item name="android:fontFamily">sans-serif-medium</item><item name="android:minHeight">@dimen/native_button</item><item name="android:paddingStart">14dp</item><item name="android:paddingEnd">14dp</item><item name="android:paddingTop">0dp</item><item name="android:paddingBottom">0dp</item><item name="backgroundTint">@null</item><item name="android:stateListAnimator">@null</item>
     </style>
     <style name="Widget.PiPocket.Button.Primary" parent="Widget.PiPocket.Button">
         <item name="android:background">@drawable/bg_button_primary</item><item name="android:textColor">@color/button_primary_text</item>
@@ -44,16 +57,16 @@
     <style name="Widget.PiPocket.Button.Ghost" parent="Widget.PiPocket.Button">
         <item name="android:background">@drawable/bg_button_ghost</item><item name="android:textColor">@color/button_text</item>
     </style>
-    <style name="Widget.PiPocket.Button.Icon" parent="Widget.PiPocket.Button.Ghost">
-        <item name="android:textSize">23sp</item><item name="android:paddingStart">0dp</item><item name="android:paddingEnd">0dp</item>
+    <style name="Widget.PiPocket.Button.Icon" parent="Widget.PiPocket.Button.Outline">
+        <item name="android:textSize">24sp</item><item name="android:minWidth">0dp</item><item name="android:minHeight">@dimen/native_toolbar</item><item name="android:paddingStart">0dp</item><item name="android:paddingEnd">0dp</item>
     </style>
-    <style name="Widget.PiPocket.Button.Danger" parent="Widget.PiPocket.Button.Outline">
-        <item name="android:textColor">@color/pocket_error</item>
+    <style name="Widget.PiPocket.Button.Danger" parent="Widget.PiPocket.Button.Ghost">
+        <item name="android:textColor">@color/native_error</item>
     </style>
     <style name="Widget.PiPocket.Input" parent="Widget.AppCompat.EditText">
-        <item name="android:background">@null</item><item name="android:textColor">@color/pocket_text</item><item name="android:textColorHint">@color/pocket_muted</item><item name="android:textSize">16sp</item><item name="android:padding">10dp</item><item name="android:lineSpacingExtra">3dp</item>
+        <item name="android:background">@null</item><item name="android:textColor">@color/native_ink</item><item name="android:textColorHint">@color/native_ink_secondary</item><item name="android:textSize">@dimen/native_type_body</item><item name="android:padding">10dp</item><item name="android:lineSpacingExtra">3dp</item>
     </style>
     <style name="Widget.PiPocket.Spinner" parent="Widget.AppCompat.Spinner">
-        <item name="android:background">@drawable/bg_spinner</item><item name="android:paddingStart">6dp</item><item name="android:paddingEnd">6dp</item><item name="android:popupBackground">@color/pocket_surface</item><item name="android:contentDescription">发送方式</item>
+        <item name="android:background">@drawable/bg_spinner</item><item name="android:paddingStart">0dp</item><item name="android:paddingEnd">0dp</item><item name="android:popupBackground">@color/native_canvas</item><item name="android:contentDescription">发送方式</item>
     </style>
 </resources>

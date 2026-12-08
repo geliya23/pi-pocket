@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -62,13 +62,23 @@ class ChatAdapter(
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setPadding(0, dp(5), 0, dp(5))
+            val halfGap = context.resources.getDimensionPixelSize(R.dimen.native_panel_gap) / 2
+            setPadding(0, halfGap, 0, halfGap)
         }
-        val card = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)) }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = resources.getDimensionPixelSize(R.dimen.native_panel_pad)
+            setPadding(pad, pad, pad, pad)
+        }
         val label = TextView(context).apply {
-            textSize = 11f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); letterSpacing = .04f
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.native_type_note))
+            typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = 0f
         }
-        val thinking = TextView(context).apply { textSize = 13f; setPadding(0, dp(8), 0, dp(4)); minHeight = dp(48) }
+        val thinking = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.native_type_note))
+            typeface = Typeface.DEFAULT
+            setPadding(0, dp(8), 0, dp(4)); minHeight = dp(48)
+        }
         val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         card.addView(label); card.addView(thinking); card.addView(body)
         root.addView(card)
@@ -87,11 +97,8 @@ class ChatAdapter(
             gravity = if (isUser) Gravity.END else Gravity.START
             marginStart = if (isUser) horizontalMargin else 0; marginEnd = if (isUser) 0 else horizontalMargin
         }
-        holder.card.background = GradientDrawable().apply {
-            cornerRadius = dp(if (row.tool) 12 else 18).toFloat()
-            setColor(color(when { row.tool -> R.color.pocket_tool; isUser -> R.color.pocket_user; else -> R.color.pocket_surface }))
-            if (!isUser && !row.tool) setStroke(dp(1), color(R.color.pocket_line))
-        }
+        holder.card.background = NativeTheme.glass(context,
+            radius = if (row.tool) R.dimen.native_radius_tile else R.dimen.native_radius_panel)
         holder.label.text = when {
             row.tool -> "${when { row.running -> "◌"; row.isError -> "✕"; else -> "✓" }} ${row.role} · ${when { row.running -> "执行中"; row.isError -> "执行失败"; else -> "执行完成" }}${row.durationMs?.let { " · ${it}ms" }.orEmpty()} · ${if (isExpanded) "收起" else "展开"}"
             isUser -> context.getString(R.string.chat_role_user)
@@ -99,10 +106,10 @@ class ChatAdapter(
             row.role == "system" -> context.getString(R.string.chat_role_system)
             else -> row.role
         }
-        holder.label.setTextColor(color(if (row.isError || row.errorMessage != null) R.color.pocket_error else if (isUser) R.color.pocket_primary else R.color.pocket_muted))
+        holder.label.setTextColor(color(R.color.native_ink_secondary))
         val thought = row.blocks.filter { it.type == "thinking" }.joinToString("\n") { it.text }
         holder.thinking.visibility = if (thought.isNotBlank()) View.VISIBLE else View.GONE
-        holder.thinking.setTextColor(color(R.color.pocket_muted))
+        holder.thinking.setTextColor(color(R.color.native_ink_secondary))
         val thoughtOpen = row.id in thinkingExpanded
         holder.thinking.text = if (thoughtOpen) "思考过程 · 点此收起\n$thought" else "思考过程 · 点此展开"
         holder.thinking.setOnClickListener {
@@ -142,8 +149,10 @@ class ChatAdapter(
             val safeSource = source.take(EventReducer.MAX_TEXT)
             if (safeSource.isBlank()) return
             val view = TextView(context).apply {
-                textSize = 15f; setLineSpacing(dp(4).toFloat(), 1f); setPadding(0, dp(5), 0, 0)
-                setTextColor(color(R.color.pocket_text)); text = safeSource
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.native_type_body))
+                typeface = Typeface.DEFAULT
+                setLineSpacing(dp(4).toFloat(), 1f); setPadding(0, dp(8), 0, 0)
+                setTextColor(color(R.color.native_ink)); text = safeSource
                 setTextIsSelectable(true); movementMethod = SelectableLinkMovementMethod
             }
             holder.body.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -158,7 +167,11 @@ class ChatAdapter(
             }
         }
         fun addImage(block: ContentBlock) {
-            val status = TextView(context).apply { textSize = 13f; setTextColor(color(R.color.pocket_muted)); setPadding(0, dp(8), 0, dp(4)) }
+            val status = TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.native_type_note))
+                typeface = Typeface.DEFAULT
+                setTextColor(color(R.color.native_ink_secondary)); setPadding(0, dp(8), 0, dp(4))
+            }
             holder.body.addView(status)
             val ref = block.image
             if (ref == null) {

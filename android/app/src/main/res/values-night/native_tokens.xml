@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Appearance overrides only. All geometry and typography inherit values/native_tokens.xml. -->
+<resources>
+    <color name="native_canvas">#0B0B0D</color>
+    <color name="native_well">#2A2A2E</color>
+    <color name="native_hairline">#303034</color>
+    <color name="native_ink">#F5F5F7</color>
+    <color name="native_ink_secondary">#98989F</color>
+    <color name="native_ink_tertiary">#4A4A50</color>
+    <color name="native_tint">#E9B45C</color>
+    <color name="native_glow">#F3CB84</color>
+    <color name="native_mist">#141A20</color>
+    <color name="native_glass">#992C2C30</color>
+    <color name="native_glass_clear">#662C2C30</color>
+    <color name="native_rim">#2EFFFFFF</color>
+    <color name="native_rim_bottom">#0AFFFFFF</color>
+    <color name="native_shadow">#00000000</color>
+    <color name="native_atmosphere_glow">#2BF3CB84</color>
+</resources>

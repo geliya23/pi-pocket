@@ -1,1 +1,2 @@
-<?xml version="1.0" encoding="utf-8"?><selector xmlns:android="http://schemas.android.com/apk/res/android"><item android:state_enabled="false" android:color="@color/pocket_muted"/><item android:color="@color/pocket_on_primary"/></selector>
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android"><item android:state_enabled="false" android:color="@color/native_ink_tertiary" /><item android:color="@color/native_on_glow" /></selector>

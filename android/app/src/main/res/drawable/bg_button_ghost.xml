@@ -1,1 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?><selector xmlns:android="http://schemas.android.com/apk/res/android"><item android:state_enabled="false"><shape><solid android:color="@color/pocket_bg"/><corners android:radius="14dp"/></shape></item><item><ripple android:color="@color/pocket_line"><item><shape><solid android:color="@color/pocket_bg"/><corners android:radius="14dp"/></shape></item></ripple></item></selector>
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false"><shape><solid android:color="@color/native_well" /><corners android:radius="@dimen/native_radius_capsule" /></shape></item>
+    <item><ripple android:color="@color/native_well"><item><shape><solid android:color="@android:color/transparent" /><corners android:radius="@dimen/native_radius_capsule" /></shape></item></ripple></item>
+</selector>

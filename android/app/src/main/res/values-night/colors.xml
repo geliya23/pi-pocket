@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="pocket_bg">#111816</color>
-    <color name="pocket_surface">#19211F</color>
-    <color name="pocket_text">#E7EFEB</color>
-    <color name="pocket_muted">#A6B5AE</color>
-    <color name="pocket_primary">#86CDB8</color>
-    <color name="pocket_line">#34433D</color>
-    <color name="pocket_error">#FF9F91</color>
-    <color name="pocket_user">#1D4037</color>
-    <color name="pocket_tool">#26302D</color>
-    <color name="pocket_on_primary">#09231D</color>
-    <color name="surface">@color/pocket_bg</color>
-    <color name="surface_variant">#212B27</color>
+    <!-- Compatibility aliases: all palette values come from Native tokens. -->
+    <color name="pocket_bg">@color/native_canvas</color>
+    <color name="pocket_surface">@color/native_glass</color>
+    <color name="pocket_text">@color/native_ink</color>
+    <color name="pocket_muted">@color/native_ink_secondary</color>
+    <color name="pocket_primary">@color/native_tint</color>
+    <color name="pocket_line">@color/native_hairline</color>
+    <color name="pocket_error">@color/native_error</color>
+    <color name="pocket_user">@color/native_glass</color>
+    <color name="pocket_tool">@color/native_well</color>
+    <color name="pocket_on_primary">@color/native_on_glow</color>
+    <color name="surface">@color/native_canvas</color>
+    <color name="surface_variant">@color/native_well</color>
 </resources>

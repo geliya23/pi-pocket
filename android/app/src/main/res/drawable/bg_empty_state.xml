@@ -1,1 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?><shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="@color/pocket_surface"/><stroke android:width="1dp" android:color="@color/pocket_line"/><corners android:radius="20dp"/></shape>
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/native_glass" />
+    <stroke android:width="@dimen/native_rim_width" android:color="@color/native_rim" />
+    <corners android:radius="@dimen/native_radius_hero" />
+</shape>

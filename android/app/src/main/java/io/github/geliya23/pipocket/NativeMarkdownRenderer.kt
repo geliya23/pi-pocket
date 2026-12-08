@@ -33,14 +33,14 @@ object NativeMarkdownRenderer {
                     span(RelativeSizeSpan(1f + (7 - level) * .09f), mark)
                 }
                 "code", "codeblock" -> {
-                    span(TypefaceSpan("monospace"), mark)
-                    span(BackgroundColorSpan(ContextCompat.getColor(context, R.color.pocket_tool)), mark)
+                    // Code retains the system face; the recessed well distinguishes it.
+                    span(BackgroundColorSpan(ContextCompat.getColor(context, R.color.native_well)), mark)
                 }
-                "quote" -> span(QuoteSpan(ContextCompat.getColor(context, R.color.pocket_muted)), mark)
+                "quote" -> span(QuoteSpan(ContextCompat.getColor(context, R.color.native_ink_secondary)), mark)
                 "link" -> span(object : ClickableSpan() {
                     override fun onClick(widget: View) { open(widget.context, mark.value) }
                     override fun updateDrawState(ds: TextPaint) {
-                        ds.color = ContextCompat.getColor(context, R.color.pocket_primary); ds.isUnderlineText = true
+                        ds.color = ContextCompat.getColor(context, R.color.native_ink); ds.isUnderlineText = true
                     }
                 }, mark)
             }

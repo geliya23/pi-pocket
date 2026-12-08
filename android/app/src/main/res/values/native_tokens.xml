@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Native design source of truth. DESIGN.md is the unchanged upstream specification.
+     Android uses its installed system sans / CJK fallback; never bundle an imitation SF font.
+     Views have no portable backdrop material: use the specified 78% glass fallback, no bitmaps. -->
+<resources>
+    <color name="native_canvas">#F6F6F4</color>
+    <color name="native_well">#ECECE9</color>
+    <color name="native_hairline">#DCDCD8</color>
+    <color name="native_ink">#111113</color>
+    <color name="native_ink_secondary">#6E6E73</color>
+    <color name="native_ink_tertiary">#B4B4B9</color>
+    <color name="native_tint">#B4791F</color>
+    <color name="native_glow">#F2C97A</color>
+    <color name="native_mist">#DCE5EB</color>
+    <color name="native_glass">#C7FFFFFF</color>
+    <color name="native_glass_clear">#80FFFFFF</color>
+    <color name="native_rim">#CCFFFFFF</color>
+    <color name="native_rim_bottom">#40FFFFFF</color>
+    <color name="native_shadow">#12111113</color>
+    <color name="native_atmosphere_glow">#57F2C97A</color>
+    <color name="native_error">#C2452D</color>
+    <color name="native_success">#3F7D58</color>
+    <!-- Ink on glow deliberately does not change in dark appearance. -->
+    <color name="native_on_glow">#111113</color>
+    <dimen name="native_radius_ribbon">8dp</dimen>
+    <dimen name="native_radius_tile">24dp</dimen>
+    <dimen name="native_radius_panel">26dp</dimen>
+    <dimen name="native_radius_hero">28dp</dimen>
+    <dimen name="native_radius_capsule">9999dp</dimen>
+    <dimen name="native_page_hero">20dp</dimen>
+    <dimen name="native_page_list">16dp</dimen>
+    <dimen name="native_panel_gap">14dp</dimen>
+    <dimen name="native_panel_pad">18dp</dimen>
+    <dimen name="native_row">54dp</dimen>
+    <dimen name="native_row_two_line">66dp</dimen>
+    <dimen name="native_toolbar">44dp</dimen>
+    <dimen name="native_button">50dp</dimen>
+    <dimen name="native_tab_height">62dp</dimen>
+    <dimen name="native_rim_width">0.5dp</dimen>
+    <dimen name="native_atmosphere_height">330dp</dimen>
+    <dimen name="native_glow_radius">250dp</dimen>
+    <dimen name="native_glow_y">85dp</dimen>
+    <dimen name="native_shadow_radius">30dp</dimen>
+    <dimen name="native_shadow_y">10dp</dimen>
+    <dimen name="native_type_title">34sp</dimen>
+    <dimen name="native_type_statement">20sp</dimen>
+    <dimen name="native_type_body">17sp</dimen>
+    <dimen name="native_type_note">15sp</dimen>
+    <dimen name="native_type_caption">13sp</dimen>
+    <dimen name="native_figure_hero">96sp</dimen>
+    <dimen name="native_figure_panel">64sp</dimen>
+    <dimen name="native_figure_tile">36sp</dimen>
+    <integer name="native_motion_duration">300</integer>
+    <string name="native_system_font" translatable="false">sans-serif</string>
+</resources>

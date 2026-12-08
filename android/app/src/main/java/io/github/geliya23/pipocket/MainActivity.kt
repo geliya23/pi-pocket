@@ -1,13 +1,19 @@
 package io.github.geliya23.pipocket
 
 import android.content.Intent
+import android.content.DialogInterface
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.view.Gravity
+import android.view.WindowManager
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -40,16 +46,29 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.root.background = NativeTheme.atmosphere(this)
+        NativeTheme.panel(binding.connectionPanel, clear = true)
+        NativeTheme.panel(binding.composer, R.dimen.native_radius_hero)
+        listOf(binding.sessions, binding.settings, binding.sessionActions).forEach {
+            NativeTheme.panel(it, R.dimen.native_radius_capsule)
+        }
+        nativeButton(binding.send, primary = true)
+        nativeButton(binding.emptyAction, primary = true)
         androidx.core.view.WindowCompat.getInsetsController(window, binding.root).isAppearanceLightNavigationBars =
             resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK != android.content.res.Configuration.UI_MODE_NIGHT_YES
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // Preserve the editor's usable height while the keyboard is open. All controls
+            // return on dismissal; no navigation or connection state is changed.
+            val editing = insets.isVisible(WindowInsetsCompat.Type.ime())
+            binding.title.visibility = if (editing) View.GONE else View.VISIBLE
+            binding.connectionPanel.visibility = if (editing) View.GONE else View.VISIBLE
             insets
         }
         binding.messages.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.messages.adapter = adapter
-        binding.sendMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("普通消息", "调整任务", "后续消息"))
+        binding.sendMode.adapter = nativeRows(listOf("普通消息", "调整任务", "后续消息"), spinner = true)
         binding.prompt.setText(vm.state.value.draftText)
         binding.sendMode.setSelection(listOf("prompt", "steer", "follow_up").indexOf(vm.state.value.draftType).coerceAtLeast(0))
         binding.prompt.doAfterTextChanged { vm.updateDraft(it?.toString().orEmpty()) }
@@ -64,7 +83,7 @@ class MainActivity : AppCompatActivity() {
             vm.send(binding.prompt.text.toString(), type)
         }
         binding.stop.setOnClickListener {
-            AlertDialog.Builder(this).setTitle("停止任务").setMessage("停止当前任务不会自动取消后续排队消息。请选择处理方式。")
+            NativeDialogBuilder().setTitle("停止任务").setMessage("停止当前任务不会自动取消后续排队消息。请选择处理方式。")
                 .setPositiveButton("停止当前") { _, _ -> vm.stop(false) }
                 .setNeutralButton("停止并清空队列") { _, _ -> vm.stop(true) }
                 .setNegativeButton("返回", null).show()
@@ -73,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         binding.outbox.setOnClickListener { outboxDetails() }
         binding.attach.setOnClickListener { picker.launch("image/*") }
         binding.attachments.setOnClickListener {
-            AlertDialog.Builder(this).setTitle("已添加的图片").setMessage("移除下一条消息中的全部图片？")
+            NativeDialogBuilder().setTitle("已添加的图片").setMessage("移除下一条消息中的全部图片？")
                 .setPositiveButton("移除图片") { _, _ -> vm.clearAttachments() }.setNegativeButton("保留", null).show()
         }
         binding.settings.setOnClickListener { settings() }
@@ -143,6 +162,7 @@ class MainActivity : AppCompatActivity() {
                     binding.attachments.text = if (state.uploading) "正在处理并上传图片…" else "已添加 ${state.attachments.size} 张图片 · ${(state.attachments.sumOf { it.size } + 1023) / 1024} KB / 4 MB · 点此移除"
                     val empty = state.conversation.rows.isEmpty()
                     binding.emptyState.visibility = if (empty) View.VISIBLE else View.GONE
+                    binding.emptyScroll.visibility = if (empty) View.VISIBLE else View.GONE
                     binding.emptyTitle.text = when {
                         vm.api.config.token.isBlank() -> "把你的 Pi，装进口袋"
                         !state.serverReachable -> "先连接，再开始"
@@ -197,32 +217,169 @@ class MainActivity : AppCompatActivity() {
     }
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
     private fun color(id: Int) = ContextCompat.getColor(this, id)
-    private fun surface() = GradientDrawable().apply {
-        setColor(color(R.color.pocket_surface)); cornerRadius = 16.dp.toFloat(); setStroke(1.dp, color(R.color.pocket_line))
+    /** Styling is attached to the window, not its show/dismiss listeners. Validation,
+     * extension cancellation, and lifecycle jobs retain their original ownership. */
+    private inner class NativeDialogBuilder : AlertDialog.Builder(this@MainActivity) {
+        override fun setView(view: View?): AlertDialog.Builder {
+            if (view == null) return super.setView(view)
+            val content = if (view is ScrollView && view.childCount == 1) {
+                view.getChildAt(0).also { view.removeView(it) }
+            } else view
+            return super.setView(NativeDialogScroll().apply { addView(content) })
+        }
+
+        override fun setItems(items: Array<out CharSequence>?, listener: DialogInterface.OnClickListener?): AlertDialog.Builder =
+            if (items == null) super.setItems(items, listener)
+            else super.setAdapter(nativeRows(items.map(CharSequence::toString)), listener)
+
+        override fun create(): AlertDialog {
+            val dialog = super.create()
+            val decor = dialog.window?.decorView
+            decor?.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.post { if (dialog.isShowing) nativeDialog(dialog) }
+                }
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+            return dialog
+        }
     }
+
+    /** Keep controls reachable with large text, a short display, or the keyboard open. */
+    private inner class NativeDialogScroll : ScrollView(this@MainActivity) {
+        init { isFillViewport = false; clipToPadding = false }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val ime = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val available = (resources.displayMetrics.heightPixels - ime).coerceAtLeast(160.dp)
+            val maximum = (available * .64f).toInt()
+            val requested = View.MeasureSpec.getSize(heightMeasureSpec)
+            val cap = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) maximum else minOf(maximum, requested)
+            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
+        }
+    }
+
+    private fun nativeDialog(dialog: AlertDialog) {
+        dialog.window?.apply {
+            setBackgroundDrawable(NativeTheme.glass(this@MainActivity, R.dimen.native_radius_hero))
+            setDimAmount(.18f)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            setLayout(minOf(560.dp, resources.displayMetrics.widthPixels - 32.dp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        fun style(view: View) {
+            when (view) {
+                is EditText -> if (view.tag != "native-input") nativeInput(view)
+                is Button -> nativeButton(view, view === dialog.getButton(AlertDialog.BUTTON_POSITIVE))
+                is TextView -> {
+                    view.typeface = Typeface.create(if (view.id == androidx.appcompat.R.id.alertTitle) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
+                    view.setTextColor(color(if (view.tag == "native-note") R.color.native_ink_secondary else R.color.native_ink))
+                    view.textSize = if (view.id == androidx.appcompat.R.id.alertTitle) 26f else if (view.tag == "native-note") 15f else 17f
+                    if (view.parent is ListView) {
+                        view.minHeight = 54.dp
+                        view.setPadding(18.dp, 12.dp, 18.dp, 12.dp)
+                        view.isSingleLine = false
+                    }
+                    if (view is CheckedTextView) view.checkMarkTintList = ColorStateList.valueOf(color(R.color.native_tint))
+                }
+            }
+            if (view is ListView) {
+                view.divider = null
+                view.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                    override fun onChildViewAdded(parent: View?, child: View?) { child?.let(::style) }
+                    override fun onChildViewRemoved(parent: View?, child: View?) = Unit
+                })
+            }
+            if (view is ViewGroup) for (index in 0 until view.childCount) style(view.getChildAt(index))
+        }
+        dialog.window?.decorView?.let(::style)
+    }
+
+    private fun nativeRows(values: List<String>, spinner: Boolean = false): ArrayAdapter<String> =
+        object : ArrayAdapter<String>(this, if (spinner) android.R.layout.simple_spinner_item else android.R.layout.simple_list_item_1, values.toMutableList()) {
+            private fun row(view: View, dropdown: Boolean): View = view.apply {
+                (this as? TextView)?.apply {
+                    textSize = if (spinner && !dropdown) 13f else 17f
+                    typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    setTextColor(color(R.color.native_ink)); minHeight = if (spinner && !dropdown) 44.dp else 54.dp
+                    setPadding(if (spinner) 8.dp else 16.dp, 10.dp, if (spinner) 8.dp else 16.dp, 10.dp)
+                    isSingleLine = spinner && !dropdown
+                    if (!spinner || dropdown) maxLines = Int.MAX_VALUE
+                }
+            }
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = row(super.getView(position, convertView, parent), false)
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View = row(super.getDropDownView(position, convertView, parent), true)
+        }
+
+    private fun nativeButton(button: Button, primary: Boolean = false) {
+        button.isAllCaps = false; button.textSize = 17f
+        button.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        button.minimumHeight = 50.dp; button.minHeight = 50.dp
+        button.setPadding(18.dp, 10.dp, 18.dp, 10.dp)
+        button.backgroundTintList = null
+        button.background = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), GradientDrawable().apply {
+                setColor(color(R.color.native_well)); cornerRadius = 9999.dp.toFloat()
+            })
+            addState(intArrayOf(android.R.attr.state_pressed), if (primary) GradientDrawable().apply {
+                setColor(color(R.color.native_glow)); cornerRadius = 9999.dp.toFloat(); alpha = 180
+            } else NativeTheme.glass(this@MainActivity, R.dimen.native_radius_capsule, clear = true))
+            addState(intArrayOf(), if (primary) GradientDrawable().apply {
+                setColor(color(R.color.native_glow)); cornerRadius = 9999.dp.toFloat()
+                setStroke(1.dp, color(R.color.native_rim))
+            } else NativeTheme.glass(this@MainActivity, R.dimen.native_radius_capsule))
+        }
+        button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(color(R.color.native_ink_tertiary), color(if (primary) R.color.native_on_glow else R.color.native_ink))))
+    }
+
+    private fun nativeInput(input: EditText, search: Boolean = false) {
+        input.tag = "native-input"
+        input.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        input.textSize = 17f
+        input.setTextColor(color(R.color.native_ink)); input.setHintTextColor(color(R.color.native_ink_secondary))
+        input.backgroundTintList = null
+        input.background = if (search) NativeTheme.glass(this, R.dimen.native_radius_capsule) else null
+        input.setPadding(if (search) 16.dp else 0, 12.dp, if (search) 16.dp else 0, 12.dp)
+        input.minHeight = if (search) 44.dp else 54.dp
+        input.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
     private fun column(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 16.dp)
+        orientation = LinearLayout.VERTICAL; setPadding(20.dp, 8.dp, 20.dp, 18.dp)
     }
     private fun LinearLayout.label(text: String): TextView = TextView(context).also {
-        it.text = text; it.textSize = 14f; it.setTextColor(color(R.color.pocket_muted))
+        it.tag = "native-note"
+        it.text = text; it.textSize = 15f; it.setTextColor(color(R.color.native_ink_secondary))
+        it.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         it.setLineSpacing(4.dp.toFloat(), 1f); it.setPadding(0, 12.dp, 0, 12.dp); addView(it)
     }
     private fun LinearLayout.action(title: String, block: () -> Unit): Button = androidx.appcompat.widget.AppCompatButton(context).also {
-        it.text = title; it.isAllCaps = false; it.textSize = 14f; it.setTextColor(color(R.color.pocket_primary))
-        it.background = surface(); it.minHeight = 48.dp
+        it.text = title; nativeButton(it)
         it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8.dp }
         it.setOnClickListener { block() }; addView(it)
     }
-    private fun LinearLayout.field(hint: String, value: String = "", secret: Boolean = false): EditText = androidx.appcompat.widget.AppCompatEditText(context).also {
-        label(hint)
-        it.hint = if (secret) "粘贴令牌，不含 Bearer 前缀" else "https://pi-pocket.finchina.qzz.io"
-        it.setText(value); it.isSingleLine = true; it.textSize = 15f
-        it.setTextColor(color(R.color.pocket_text)); it.setHintTextColor(color(R.color.pocket_muted))
-        it.background = surface(); it.setPadding(14.dp, 12.dp, 14.dp, 12.dp); it.minHeight = 52.dp
-        it.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        if (secret) { it.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS; it.isSaveEnabled = false }
-        addView(it)
+    private fun LinearLayout.field(hint: String, value: String = "", secret: Boolean = false): EditText {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = 66.dp
+        }
+        row.addView(TextView(context).apply {
+            text = hint; textSize = 17f; setTextColor(color(R.color.native_ink))
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setPadding(0, 12.dp, 12.dp, 12.dp)
+        }, LinearLayout.LayoutParams(104.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val input = androidx.appcompat.widget.AppCompatEditText(context).apply {
+            nativeInput(this)
+            this.hint = if (secret) "粘贴令牌，不含 Bearer 前缀" else "https://pi-pocket.finchina.qzz.io"
+            setText(value); isSingleLine = true; gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            // Password inputType can install a monospace face; Native always uses the system sans.
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            if (secret) { importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS; isSaveEnabled = false }
+        }
+        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(View(context).apply { setBackgroundColor(color(R.color.native_hairline)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, (resources.displayMetrics.density * .5f).toInt())))
+        return input
     }
     private fun settings() {
         val content = column()
@@ -242,7 +399,7 @@ class MainActivity : AppCompatActivity() {
         content.action("检查应用更新") { appUpdates() }
         content.action("管理服务端更新") { serverUpdates() }
         content.label("Pi Pocket ${BuildConfig.VERSION_NAME} · 原生轻量客户端\n不在后台保持连接；已发送的任务仍在服务器运行。")
-        val dialog = AlertDialog.Builder(this).setTitle("连接与设置")
+        val dialog = NativeDialogBuilder().setTitle("连接与设置")
             .setView(ScrollView(this).apply { isFillViewport = true; addView(content) })
             .setPositiveButton("保存并连接", null).setNegativeButton("关闭", null).create()
         val job = lifecycleScope.launch {
@@ -276,7 +433,7 @@ class MainActivity : AppCompatActivity() {
         content.action("修改地址或令牌") { settings() }
         val choose = content.action("选择工作空间与会话") { projects() }
         content.label("检测不会发送消息，也不会重试接收状态不确定的指令。请勿把令牌贴到反馈或截图中。")
-        val dialog = AlertDialog.Builder(this).setTitle("连接检测").setView(ScrollView(this).apply { addView(content) })
+        val dialog = NativeDialogBuilder().setTitle("连接检测").setView(ScrollView(this).apply { addView(content) })
             .setNegativeButton("关闭", null).create()
         val job = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { vm.state.collect { state ->
@@ -295,7 +452,7 @@ class MainActivity : AppCompatActivity() {
             vm.loadProjects().join()
             val projects = vm.state.value.projects
             if (projects.isEmpty()) { connectionDetails(); return@launch }
-            AlertDialog.Builder(this@MainActivity).setTitle("选择工作空间")
+            NativeDialogBuilder().setTitle("选择工作空间")
                 .setItems(projects.map { it.text("name").let { name -> if (name == "Workspace") "我的工作空间" else name } }.toTypedArray()) { _, index -> sessions(projects[index].text("id")) }
                 .setNegativeButton("取消", null).show()
         }
@@ -303,17 +460,17 @@ class MainActivity : AppCompatActivity() {
     private fun sessions(projectId: String) {
         sessionDialog?.dismiss()
         val content = column()
-        val query = EditText(this).apply { hint = "搜索会话名称或 ID"; contentDescription = "搜索会话名称或 ID"; isSingleLine = true; maxLines = 1; setText("") }
+        val query = EditText(this).apply { nativeInput(this, search = true); hint = "搜索会话名称或 ID"; contentDescription = "搜索会话名称或 ID"; isSingleLine = true; maxLines = 1; setText("") }
         content.addView(query)
         val notice = content.label("正在搜索会话…")
-        val rows = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf())
+        val rows = nativeRows(emptyList())
         val list = ListView(this).apply {
             adapter = rows
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 280.dp)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, minOf(280.dp, (resources.displayMetrics.heightPixels * .32f).toInt()))
         }
         content.addView(list)
         val more = content.action("继续搜索更多会话") { vm.loadSessions(projectId, true, query.text.toString()) }
-        val dialog = AlertDialog.Builder(this).setTitle("我的对话").setView(content)
+        val dialog = NativeDialogBuilder().setTitle("我的对话").setView(content)
             .setPositiveButton("新建对话") { _, _ -> vm.selectSession(projectId) }
             .setNegativeButton("关闭", null).create()
         var shown: List<JsonObject> = emptyList()
@@ -359,14 +516,14 @@ class MainActivity : AppCompatActivity() {
         val models = vm.state.value.modelOptions
         if (models.isEmpty()) {
             vm.refreshMetadata()
-            AlertDialog.Builder(this).setTitle("尚无可用模型").setMessage("正在请求模型列表。若仍为空，请先在主机 Pi 中使用 /login 配置提供商，再回来选择模型。连接成功不代表已配置模型。")
+            NativeDialogBuilder().setTitle("尚无可用模型").setMessage("正在请求模型列表。若仍为空，请先在主机 Pi 中使用 /login 配置提供商，再回来选择模型。连接成功不代表已配置模型。")
                 .setPositiveButton("知道了", null).show(); return
         }
-        AlertDialog.Builder(this).setTitle("选择模型 · 点选查看能力").setItems(models.map {
+        NativeDialogBuilder().setTitle("选择模型 · 点选查看能力").setItems(models.map {
             "${it.name.ifBlank { it.id }} · ${it.provider}\n" + when { it.input == null -> "图片能力未知"; it.supportsImages -> "支持图片"; else -> "仅文字" }
         }.toTypedArray()) { _, index ->
             val model = models[index]
-            AlertDialog.Builder(this).setTitle("模型能力").setMessage(model.summary())
+            NativeDialogBuilder().setTitle("模型能力").setMessage(model.summary())
                 .setPositiveButton("使用此模型") { _, _ -> if (!vm.setModel(model)) toast("模型尚未切换，请刷新后重试；附件已保留。") }
                 .setNegativeButton("取消", null).show()
         }.setNeutralButton("刷新能力") { _, _ -> vm.refreshMetadata() }.setNegativeButton("取消", null).show()
@@ -376,10 +533,10 @@ class MainActivity : AppCompatActivity() {
         val levels = vm.state.value.thinkingLevels
         if (levels.isEmpty() || vm.state.value.modelChanging) {
             vm.refreshMetadata()
-            AlertDialog.Builder(this).setTitle("思考深度").setMessage("等待服务器返回当前模型可用档位；不会使用固定列表或猜测支持能力。")
+            NativeDialogBuilder().setTitle("思考深度").setMessage("等待服务器返回当前模型可用档位；不会使用固定列表或猜测支持能力。")
                 .setPositiveButton("知道了", null).show(); return
         }
-        AlertDialog.Builder(this).setTitle("思考深度 · 服务器可用档位").setItems(levels.map {
+        NativeDialogBuilder().setTitle("思考深度 · 服务器可用档位").setItems(levels.map {
             ModelMetadata.thinkingNames.getValue(it) + if (it == vm.state.value.thinkingLevel) " · 当前" else ""
         }.toTypedArray()) { _, index -> if (!vm.setThinkingLevel(levels[index])) toast("模型能力已变化，请重新打开档位列表。") }
             .setNegativeButton("取消", null).show()
@@ -390,7 +547,7 @@ class MainActivity : AppCompatActivity() {
         val notice = content.label("")
         val summary = content.label("").apply { setTextIsSelectable(true) }
         val refresh = content.action("刷新用量") { vm.refreshStats() }
-        val dialog = AlertDialog.Builder(this).setTitle("会话用量统计").setView(ScrollView(this).apply { addView(content) })
+        val dialog = NativeDialogBuilder().setTitle("会话用量统计").setView(ScrollView(this).apply { addView(content) })
             .setNegativeButton("关闭", null).create()
         val job = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { vm.state.collect {
@@ -410,7 +567,7 @@ class MainActivity : AppCompatActivity() {
             OutboxStatus.UNCERTAIN -> "没有得到明确回执，可能是传输异常或连接中断。请先同步记录确认是否执行；不要盲目重复发送。"
             else -> "Pi 已接受这条消息。"
         }
-        val builder = AlertDialog.Builder(this).setTitle("发送回执").setMessage(message)
+        val builder = NativeDialogBuilder().setTitle("发送回执").setMessage(message)
             .setNegativeButton("关闭", null)
         if (entry.status == OutboxStatus.UNCERTAIN) {
             builder.setNeutralButton("同步记录") { _, _ -> vm.refreshHistory() }
@@ -420,18 +577,18 @@ class MainActivity : AppCompatActivity() {
     }
     private fun sessionActions() {
         if (vm.state.value.sessionId.isBlank()) return
-        AlertDialog.Builder(this).setTitle("对话管理").setItems(arrayOf("重命名对话", "思考深度", "压缩上下文", "清空排队消息", "同步记录并重连", "查看用量统计", "确认未回执指令", "重新打开此会话")) { _, i ->
+        NativeDialogBuilder().setTitle("对话管理").setItems(arrayOf("重命名对话", "思考深度", "压缩上下文", "清空排队消息", "同步记录并重连", "查看用量统计", "确认未回执指令", "重新打开此会话")) { _, i ->
             when (i) {
-                0 -> { val content = column(); val field = EditText(this).apply { hint = "给这段对话起个名字" }; content.addView(field)
-                    AlertDialog.Builder(this).setTitle("重命名对话").setView(content).setPositiveButton("保存") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("取消", null).show() }
+                0 -> { val content = column(); val field = EditText(this).apply { nativeInput(this); hint = "给这段对话起个名字" }; content.addView(field)
+                    NativeDialogBuilder().setTitle("重命名对话").setView(content).setPositiveButton("保存") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("取消", null).show() }
                 1 -> thinkingLevels()
-                2 -> AlertDialog.Builder(this).setTitle("压缩上下文？").setMessage("Pi 将整理当前对话的上下文。")
+                2 -> NativeDialogBuilder().setTitle("压缩上下文？").setMessage("Pi 将整理当前对话的上下文。")
                     .setPositiveButton("压缩") { _, _ -> vm.rpc("compact") }.setNegativeButton("取消", null).show()
-                3 -> AlertDialog.Builder(this).setMessage("清空尚未执行的调整指令与后续消息？")
+                3 -> NativeDialogBuilder().setMessage("清空尚未执行的调整指令与后续消息？")
                     .setPositiveButton("清空") { _, _ -> vm.rpc("clear_queue") }.setNegativeButton("取消", null).show()
                 4 -> vm.refreshHistory()
                 5 -> usageStats()
-                6 -> AlertDialog.Builder(this).setTitle("确认未回执指令").setMessage("请先检查同步后的记录，确认哪些指令已经执行。清除 ${vm.state.value.pendingCount} 条本地未确认标记？此操作不会重发指令或取消任务。")
+                6 -> NativeDialogBuilder().setTitle("确认未回执指令").setMessage("请先检查同步后的记录，确认哪些指令已经执行。清除 ${vm.state.value.pendingCount} 条本地未确认标记？此操作不会重发指令或取消任务。")
                     .setPositiveButton("已检查，清除标记") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("保留标记", null).show()
                 7 -> vm.reopenSession()
             }
@@ -458,7 +615,7 @@ class MainActivity : AppCompatActivity() {
             ExtensionUiDeliveryStatus.UNCERTAIN -> "状态不确定，禁止自动重发"
             ExtensionUiDeliveryStatus.REJECTED -> "被拒绝，未重发；原始错误已隐藏"
         }) }
-        AlertDialog.Builder(this).setTitle("扩展交互（非连接状态）")
+        NativeDialogBuilder().setTitle("扩展交互（非连接状态）")
             .setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).show()
     }
 
@@ -467,7 +624,7 @@ class MainActivity : AppCompatActivity() {
         val content = column()
         content.label("这是扩展提供的草稿建议。只有点击「替换草稿」才会覆盖当前文字；不会发送，也不会替换附件。")
         content.label(suggestion).setTextIsSelectable(true)
-        val dialog = AlertDialog.Builder(this).setTitle("扩展草稿建议")
+        val dialog = NativeDialogBuilder().setTitle("扩展草稿建议")
             .setView(ScrollView(this).apply { addView(content) })
             .setPositiveButton("替换草稿", null).setNegativeButton("保留当前草稿", null).create()
         dialog.setOnShowListener {
@@ -492,7 +649,7 @@ class MainActivity : AppCompatActivity() {
         val countdown = content.label("")
         if (request.message.isNotEmpty()) content.label(request.message)
         var editor: EditText? = null
-        val builder = AlertDialog.Builder(this).setTitle(request.title.ifBlank { "扩展交互" })
+        val builder = NativeDialogBuilder().setTitle(request.title.ifBlank { "扩展交互" })
             .setNegativeButton("取消") { _, _ -> vm.respondExtensionUi(request.id, buildJsonObject { put("cancelled", true) }) }
         if (request.method == "select") {
             val selected = state.extensionSelections[request.id]
@@ -504,6 +661,7 @@ class MainActivity : AppCompatActivity() {
         } else if (request.method == "confirm") builder.setPositiveButton("确认", null)
         else {
             editor = EditText(this).apply {
+                nativeInput(this)
                 contentDescription = "扩展输入"
                 hint = request.placeholder
                 isSingleLine = request.method == "input"
@@ -557,16 +715,16 @@ class MainActivity : AppCompatActivity() {
         vm.refreshCommands()
         val content = column()
         content.label("命令来自服务器；选择只打开参数编辑，不会立即执行。运行中不执行命令，以免被当作调整任务。")
-        val search = EditText(this).apply { hint = "搜索命令"; contentDescription = "搜索命令"; isSingleLine = true }
+        val search = EditText(this).apply { nativeInput(this, search = true); hint = "搜索命令"; contentDescription = "搜索命令"; isSingleLine = true }
         content.addView(search)
         val list = ListView(this)
-        content.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300.dp))
-        val dialog = AlertDialog.Builder(this).setTitle("发现命令").setView(content).setNegativeButton("关闭", null).create()
+        content.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, minOf(300.dp, (resources.displayMetrics.heightPixels * .32f).toInt())))
+        val dialog = NativeDialogBuilder().setTitle("发现命令").setView(content).setNegativeButton("关闭", null).create()
         var visible = emptyList<DiscoveredCommand>()
         fun refresh() {
             val query = search.text.toString().trim()
             visible = vm.state.value.commands.filter { it.name.contains(query, true) || it.description.contains(query, true) }
-            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, visible.map {
+            list.adapter = nativeRows(visible.map {
                 "/${it.name} · " + when (it.source) { "extension" -> "扩展"; "prompt" -> "提示模板"; else -> "技能" } + "\n${it.description}"
             })
         }
@@ -584,9 +742,9 @@ class MainActivity : AppCompatActivity() {
         val content = column()
         content.label(command.description)
         content.label("确认后将通过普通消息发送 /${command.name}。已有草稿或附件不会被覆盖；任务运行中禁止执行，避免普通消息转为调整任务而改变命令语义。")
-        val args = EditText(this).apply { hint = "可选参数"; contentDescription = "命令参数"; filters = arrayOf(android.text.InputFilter.LengthFilter(65536)) }
+        val args = EditText(this).apply { nativeInput(this); hint = "可选参数"; contentDescription = "命令参数"; filters = arrayOf(android.text.InputFilter.LengthFilter(65536)) }
         content.addView(args)
-        val dialog = AlertDialog.Builder(this).setTitle("执行 /${command.name}").setView(content)
+        val dialog = NativeDialogBuilder().setTitle("执行 /${command.name}").setView(content)
             .setPositiveButton("确认执行", null).setNegativeButton("取消", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -608,10 +766,10 @@ class MainActivity : AppCompatActivity() {
             if (!packageManager.canRequestPackageInstalls()) {
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                 toast("请允许此来源安装应用，返回后再次点击安装。")
-            } else AlertDialog.Builder(this).setTitle("更新 Pi Pocket？").setMessage("Android 将再次确认安装。签名已验证，已有连接设置会保留。")
+            } else NativeDialogBuilder().setTitle("更新 Pi Pocket？").setMessage("Android 将再次确认安装。签名已验证，已有连接设置会保留。")
                 .setPositiveButton("继续安装") { _, _ -> vm.updates.install(this) }.setNegativeButton("取消", null).show()
         }
-        val dialog = AlertDialog.Builder(this).setTitle("应用更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).create()
+        val dialog = NativeDialogBuilder().setTitle("应用更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).create()
         val job = lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.updates.state.collect {
             label.text = it.message; progress.progress = it.progress; progress.visibility = if (it.downloading) View.VISIBLE else View.GONE
             check.isEnabled = !it.checking && !it.downloading; download.isEnabled = it.available != null && !it.checking && !it.downloading && !it.ready
@@ -643,11 +801,11 @@ class MainActivity : AppCompatActivity() {
         content.action("应用已下载的更新…") {
             val version = available
             if (version.isNullOrBlank()) toast("请先刷新版本信息。")
-            else AlertDialog.Builder(this).setTitle("应用服务端 $version？").setMessage("当前任务结束后服务将重启。健康检查失败会回滚到原版本。")
+            else NativeDialogBuilder().setTitle("应用服务端 $version？").setMessage("当前任务结束后服务将重启。健康检查失败会回滚到原版本。")
                 .setPositiveButton("确认更新") { _, _ -> request("apply", buildJsonObject { put("version", version); put("confirm", true) }) }.setNegativeButton("取消", null).show()
         }
         content.action("取消服务端更新") { request("cancel", buildJsonObject {}) }
-        AlertDialog.Builder(this).setTitle("服务端更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).show()
+        NativeDialogBuilder().setTitle("服务端更新").setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).show()
         request("status")
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
