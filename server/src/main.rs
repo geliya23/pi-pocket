@@ -1,5 +1,6 @@
 mod api;
 mod config;
+mod extension_ui;
 mod rpc;
 mod storage;
 mod update;

@@ -46,6 +46,16 @@
             android:text="⚙" />
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/extensionSubtitle"
+        style="@style/TextAppearance.PiPocket.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="20dp"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:visibility="gone" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -188,6 +198,27 @@
         android:maxLines="4"
         android:visibility="gone"
         android:accessibilityLiveRegion="polite" />
+    <TextView
+        android:id="@+id/extensionPanel"
+        style="@style/TextAppearance.PiPocket.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="20dp"
+        android:padding="6dp"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:text="扩展交互不可用：服务器尚未声明能力"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="扩展交互状态与组件" />
+    <Button
+        android:id="@+id/extensionSuggestion"
+        style="@style/Widget.PiPocket.Button.Ghost"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:visibility="gone"
+        android:text="查看扩展草稿建议" />
     <Button
         android:id="@+id/outbox"
         style="@style/Widget.PiPocket.Button.Outline"
@@ -246,6 +277,13 @@
                 android:minWidth="0dp"
                 android:contentDescription="@string/action_attach"
                 android:text="＋" />
+            <Button
+                android:id="@+id/commands"
+                style="@style/Widget.PiPocket.Button.Ghost"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minWidth="0dp"
+                android:text="命令" />
             <Spinner
                 android:id="@+id/sendMode"
                 style="@style/Widget.PiPocket.Spinner"

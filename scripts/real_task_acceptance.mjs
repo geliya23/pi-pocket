@@ -371,6 +371,13 @@ function runTask(options, token, sessionId, challenge) {
         send({ type: 'get_state' }, stateId);
         return;
       }
+      // P2 bridges send an authoritative, unsequenced dialog snapshot after hello.
+      // This real-tool acceptance never approves extension requests: fail closed
+      // if an extension asks for interaction instead of silently hanging/replaying.
+      if (event.type === 'extension_ui_pending') {
+        requireThat(hello && Array.isArray(event.items) && event.items.length === 0, 'tool_policy_failed');
+        return;
+      }
       requireThat(hello && Number.isSafeInteger(event.seq) && event.seq > lastSeq, 'protocol_rejected');
       lastSeq = event.seq;
       if (event.type === 'resync_required' || event.type === 'process_exited') fail('uncertain');

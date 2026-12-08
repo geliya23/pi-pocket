@@ -41,6 +41,36 @@ for line in sys.stdin:
     kind = record['type']
     if kind == 'get_state':
         emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True, 'data': {'isStreaming': working, 'pendingMessageCount': 0}})
+    elif kind == 'extension_ui_response':
+        # Protocol test double only: report exactly what reached stdin, not inference.
+        emit({'type': 'fixture_ui_received', 'record': record})
+    elif kind == 'get_commands':
+        emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True,
+              'data': {'path': '/private/top', 'commands': [
+                  {'name': 'skill:demo', 'description': 'Demo', 'source': 'skill',
+                   'sourceInfo': {'path': '/private/skill'}, 'path': '/private/file'},
+                  {'name': 'bad', 'source': 'unsupported'}]}})
+    elif kind == 'prompt' and record.get('message') == 'fixture-handled':
+        # Extension-handled prompts can complete without any agent lifecycle events.
+        emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True,
+              'data': {'disposition': 'handled'}})
+    elif kind == 'prompt' and record.get('message') == 'fixture-ui':
+        emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True,
+              'data': {'disposition': 'handled'}})
+        for request in [
+            {'id': 'ui-select', 'method': 'select', 'title': 'Select', 'options': ['A', 'B']},
+            {'id': 'ui-confirm', 'method': 'confirm', 'title': 'Confirm', 'message': 'Sure?'},
+            {'id': 'ui-input', 'method': 'input', 'title': 'Input', 'placeholder': 'Text'},
+            {'id': 'ui-editor', 'method': 'editor', 'title': 'Editor', 'prefill': 'Draft'},
+            {'id': 'ui-expired', 'method': 'input', 'title': 'Expired', 'timeout': 0},
+            {'id': 'ui-notify', 'method': 'notify', 'message': 'Notice', 'notifyType': 'warning'},
+            {'id': 'ui-status', 'method': 'setStatus', 'statusKey': 'key', 'statusText': 'Busy'},
+            {'id': 'ui-widget', 'method': 'setWidget', 'widgetKey': 'key', 'widgetLines': ['Line']},
+            {'id': 'ui-title', 'method': 'setTitle', 'title': 'Title'},
+            {'id': 'ui-text', 'method': 'set_editor_text', 'text': 'Text'},
+        ]:
+            emit(dict(request, type='extension_ui_request', secretPath='/private/drop'))
+            time.sleep(0.01)  # Exercise frames without intentionally overflowing live replay.
     elif kind == 'prompt':
         working = True
         emit({'type': 'response', 'command': kind, 'id': record['id'], 'success': True})

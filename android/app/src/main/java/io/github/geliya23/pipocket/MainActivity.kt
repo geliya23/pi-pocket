@@ -30,6 +30,9 @@ class MainActivity : AppCompatActivity() {
     private val vm: PocketViewModel by viewModels()
     private lateinit var binding: ActivityMainBinding
     private val adapter = ChatAdapter()
+    private var extensionDialog: AlertDialog? = null
+    private var extensionDialogId: String? = null
+    private var extensionCountdown: TextView? = null
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let(vm::attach) }
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +79,17 @@ class MainActivity : AppCompatActivity() {
         binding.sessions.setOnClickListener { projects() }
         binding.models.setOnClickListener { models() }
         binding.history.setOnClickListener { vm.olderHistory() }
+        binding.commands.setOnClickListener { commands() }
+        binding.extensionPanel.setOnClickListener { extensionDetails() }
+        binding.extensionSuggestion.setOnClickListener { extensionSuggestion() }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    renderExtension(vm.state.value)
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+        }
         binding.status.setOnClickListener { connectionDetails() }
         binding.diagnostics.setOnClickListener { connectionDetails() }
         binding.emptyAction.setOnClickListener {
@@ -86,6 +100,12 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 vm.state.sample(50).collect { state ->
                     binding.status.text = state.status
+                    renderExtension(state)
+                    binding.commands.isEnabled = state.connected
+                    binding.extensionSubtitle.text = state.extensionUi.titles.values.lastOrNull()?.let { "扩展副标题：$it" }.orEmpty()
+                    binding.extensionSubtitle.visibility = if (binding.extensionSubtitle.text.isEmpty()) View.GONE else View.VISIBLE
+                    binding.extensionPanel.text = extensionSummary(state.extensionUi)
+                    binding.extensionSuggestion.visibility = if (state.extensionUi.suggestion != null) View.VISIBLE else View.GONE
                     binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else "工作对话"
                     binding.models.text = state.model.ifBlank { "选择模型" }.take(40) + "  ▾"
                     val manager = binding.messages.layoutManager as LinearLayoutManager
@@ -157,7 +177,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     override fun onStart() { super.onStart(); vm.foreground(true) }
-    override fun onStop() { vm.foreground(false); super.onStop() }
+    override fun onStop() {
+        // Programmatic/background dismissal is NOT cancellation or confirmation.
+        extensionDialog?.dismiss(); extensionDialog = null; extensionDialogId = null; extensionCountdown = null
+        vm.foreground(false); super.onStop()
+    }
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
     private fun color(id: Int) = ContextCompat.getColor(this, id)
     private fun surface() = GradientDrawable().apply {
@@ -326,6 +350,163 @@ class MainActivity : AppCompatActivity() {
             }
         }.show()
     }
+    private fun extensionSummary(ui: ExtensionUiState): String = buildList {
+        add(ui.notice)
+        ui.notifications.lastOrNull()?.let { add("扩展通知：$it") }
+        ui.statuses.values.toList().takeLast(2).forEach { add("扩展状态：$it") }
+        if (ui.widgets.isNotEmpty()) add("扩展文本组件 ${ui.widgets.size} 项 · 点此查看")
+        if (ui.pending.isNotEmpty()) add("扩展待办 ${ui.pending.size} 项 · 不会自动确认")
+    }.joinToString("\n")
+
+    private fun extensionDetails() {
+        val ui = vm.state.value.extensionUi
+        val content = column()
+        content.label(ui.notice)
+        ui.notifications.forEach { content.label("扩展通知：$it") }
+        ui.statuses.forEach { (key, text) -> content.label("扩展状态 [$key]\n$text") }
+        ui.widgets.forEach { (key, lines) -> content.label("扩展组件 [$key]\n${lines.joinToString("\n")}") }
+        ui.deliveries.forEach { (id, delivery) -> content.label("回复 ${id.take(16)}：" + when (delivery.status) {
+            ExtensionUiDeliveryStatus.SENT -> "传输已提交，等待桥接确认"
+            ExtensionUiDeliveryStatus.ACCEPTED -> "桥接已接收，不代表 Pi 回调完成"
+            ExtensionUiDeliveryStatus.UNCERTAIN -> "状态不确定，禁止自动重发"
+            ExtensionUiDeliveryStatus.REJECTED -> "被拒绝，未重发；原始错误已隐藏"
+        }) }
+        AlertDialog.Builder(this).setTitle("扩展交互（非连接状态）")
+            .setView(ScrollView(this).apply { addView(content) }).setNegativeButton("关闭", null).show()
+    }
+
+    private fun extensionSuggestion() {
+        val suggestion = vm.state.value.extensionUi.suggestion ?: return
+        val content = column()
+        content.label("这是扩展提供的草稿建议。只有点击「替换草稿」才会覆盖当前文字；不会发送，也不会替换附件。")
+        content.label(suggestion).setTextIsSelectable(true)
+        val dialog = AlertDialog.Builder(this).setTitle("扩展草稿建议")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton("替换草稿", null).setNegativeButton("保留当前草稿", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (vm.applyExtensionSuggestion()) dialog.dismiss() else toast("发送箱尚未确认，请先处理；当前草稿未变更。")
+            }
+        }
+        dialog.show()
+    }
+
+    private fun renderExtension(state: UiState) {
+        val request = if (state.connected) state.extensionUi.active(System.currentTimeMillis()) else null
+        if (request?.id != extensionDialogId) {
+            extensionDialog?.dismiss(); extensionDialog = null; extensionDialogId = null; extensionCountdown = null
+        }
+        if (request == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (extensionDialogId == request.id) {
+            extensionCountdown?.text = "扩展请求 · 剩余 ${((request.expiresAt - System.currentTimeMillis()).coerceAtLeast(0) + 999) / 1000} 秒\n超时将关闭，不会自动确认。"
+            return
+        }
+        val content = column()
+        val countdown = content.label("")
+        if (request.message.isNotEmpty()) content.label(request.message)
+        var editor: EditText? = null
+        val builder = AlertDialog.Builder(this).setTitle(request.title.ifBlank { "扩展交互" })
+            .setNegativeButton("取消") { _, _ -> vm.respondExtensionUi(request.id, buildJsonObject { put("cancelled", true) }) }
+        if (request.method == "select") {
+            val selected = state.extensionSelections[request.id]
+            builder.setSingleChoiceItems(request.options.toTypedArray(), selected?.let { request.options.indexOf(it) } ?: -1) { dialog, index ->
+                vm.selectExtensionOption(request.id, request.options[index])
+                (dialog as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+            }
+            builder.setPositiveButton("确认", null)
+        } else if (request.method == "confirm") builder.setPositiveButton("确认", null)
+        else {
+            editor = EditText(this).apply {
+                contentDescription = "扩展输入"
+                hint = request.placeholder
+                isSingleLine = request.method == "input"
+                inputType = InputType.TYPE_CLASS_TEXT or if (request.method == "editor") InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
+                minLines = if (request.method == "editor") 4 else 1
+                maxLines = 8
+                filters = arrayOf(android.text.InputFilter.LengthFilter(65536))
+                isSaveEnabled = false
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                setText(state.extensionDrafts[request.id] ?: request.prefill)
+                doAfterTextChanged { vm.updateExtensionDraft(request.id, it?.toString().orEmpty()) }
+            }
+            content.addView(editor)
+            builder.setPositiveButton("提交", null)
+        }
+        builder.setView(content)
+        val dialog = builder.create()
+        extensionDialog = dialog; extensionDialogId = request.id; extensionCountdown = countdown
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                vm.respondExtensionUi(request.id, buildJsonObject { put("cancelled", true) })
+        }
+        dialog.setOnDismissListener {
+            if (extensionDialog === dialog) { extensionDialog = null; extensionDialogId = null; extensionCountdown = null }
+        }
+        dialog.setOnShowListener {
+            val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            button.isEnabled = request.method != "select" || state.extensionSelections[request.id]?.let { it in request.options } == true
+            button.setOnClickListener {
+                val response = when (request.method) {
+                    "confirm" -> buildJsonObject { put("confirmed", true) }
+                    "select" -> vm.state.value.extensionSelections[request.id]?.let { option -> buildJsonObject { put("value", option) } }
+                    else -> buildJsonObject { put("value", editor?.text?.toString().orEmpty()) }
+                }
+                if (response != null) {
+                    vm.respondExtensionUi(request.id, response)
+                    // A failed send may have delivered bytes; never leave an enabled retry button.
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+        countdown.text = "扩展请求 · 剩余 ${((request.expiresAt - System.currentTimeMillis()).coerceAtLeast(0) + 999) / 1000} 秒\n超时将关闭，不会自动确认。"
+    }
+
+    private fun commands() {
+        vm.refreshCommands()
+        val content = column()
+        content.label("命令来自服务器；选择只打开参数编辑，不会立即执行。运行中不执行命令，以免被当作调整任务。")
+        val search = EditText(this).apply { hint = "搜索命令"; contentDescription = "搜索命令"; isSingleLine = true }
+        content.addView(search)
+        val list = ListView(this)
+        content.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300.dp))
+        val dialog = AlertDialog.Builder(this).setTitle("发现命令").setView(content).setNegativeButton("关闭", null).create()
+        var visible = emptyList<DiscoveredCommand>()
+        fun refresh() {
+            val query = search.text.toString().trim()
+            visible = vm.state.value.commands.filter { it.name.contains(query, true) || it.description.contains(query, true) }
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, visible.map {
+                "/${it.name} · " + when (it.source) { "extension" -> "扩展"; "prompt" -> "提示模板"; else -> "技能" } + "\n${it.description}"
+            })
+        }
+        search.doAfterTextChanged { refresh() }
+        list.setOnItemClickListener { _, _, position, _ ->
+            val command = visible[position]
+            dialog.dismiss(); commandConfirmation(command)
+        }
+        val job = lifecycleScope.launch { vm.state.collect { refresh() } }
+        dialog.setOnDismissListener { job.cancel() }
+        dialog.show(); refresh()
+    }
+
+    private fun commandConfirmation(command: DiscoveredCommand) {
+        val content = column()
+        content.label(command.description)
+        content.label("确认后将通过普通消息发送 /${command.name}。已有草稿或附件不会被覆盖；任务运行中禁止执行，避免普通消息转为调整任务而改变命令语义。")
+        val args = EditText(this).apply { hint = "可选参数"; contentDescription = "命令参数"; filters = arrayOf(android.text.InputFilter.LengthFilter(65536)) }
+        content.addView(args)
+        val dialog = AlertDialog.Builder(this).setTitle("执行 /${command.name}").setView(content)
+            .setPositiveButton("确认执行", null).setNegativeButton("取消", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (vm.executeCommand(command.name, args.text.toString())) dialog.dismiss()
+                else toast("命令未执行：请等待任务空闲，并先处理现有草稿、附件与未确认发送箱。")
+            }
+        }
+        dialog.show()
+    }
+
     private fun appUpdates() {
         val content = column()
         val label = content.label("")

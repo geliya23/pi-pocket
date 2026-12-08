@@ -104,6 +104,17 @@ jobs:
             android/app/build/test-results
           if-no-files-found: warn
           retention-days: 7
+  native-pi-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install pinned real Pi for isolated UI protocol acceptance
+        run: npm install --prefix "$RUNNER_TEMP/native-pi" --no-audit --no-fund @earendil-works/pi-coding-agent@1.8.0
+      - name: Exercise all nine real Pi UI methods without model inference
+        run: |
+          node --check scripts/native_ui_acceptance.mjs
+          node scripts/native_ui_acceptance.mjs --pi-command "$RUNNER_TEMP/native-pi/node_modules/.bin/pi"
   protocol-and-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

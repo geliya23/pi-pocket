@@ -107,6 +107,18 @@ class PocketApi {
         check(ws.send(command.toString())) { "连接已关闭，消息是否接受未知；请先检查历史，不要自动重发" }
         return id
     }
+    /** Dedicated non-RPC channel. A successful send only queues bytes; it is never retried. */
+    fun sendExtensionUiResponse(requestId: String, response: JsonObject, id: String): String {
+        require(requestId.isNotBlank() && requestId.length <= 128)
+        require(java.util.UUID.fromString(id).toString() == id)
+        val ws = socket ?: throw IOException("扩展回复连接不可用")
+        require(ws.queueSize() < 256 * 1024)
+        val envelope = buildJsonObject {
+            put("type", "extension_ui_response"); put("id", id); put("requestId", requestId); put("response", response)
+        }
+        check(ws.send(envelope.toString())) { "扩展回复传输不确定" }
+        return id
+    }
     fun disconnect() { val previous = socket; socket = null; previous?.close(1000, "Leaving foreground") }
     fun close() { disconnect(); client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
     companion object {

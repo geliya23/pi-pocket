@@ -21,7 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
     val diagnostic: String = "", val attachments: List<PendingImage> = emptyList(), val uploading: Boolean = false,
     val models: List<JsonObject> = emptyList(), val model: String = "", val historyCursor: String? = null,
     val sessionCursor: String? = null, val pendingCount: Int = 0,
-    val draftText: String = "", val draftType: String = "prompt", val outbox: OutboxEntry? = null
+    val draftText: String = "", val draftType: String = "prompt", val outbox: OutboxEntry? = null,
+    val extensionUi: ExtensionUiState = ExtensionUiState(), val commands: List<DiscoveredCommand> = emptyList(),
+    val extensionDrafts: Map<String, String> = emptyMap(), val extensionSelections: Map<String, String> = emptyMap()
 )
 class PocketViewModel(application: Application) : AndroidViewModel(application) {
     val settings = SecureSettings(application)
@@ -64,6 +66,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             if (outbox?.status == OutboxStatus.UNCERTAIN) pending.add(outbox.id)
         } catch (e: Exception) { change { it.copy(status = "保存的连接配置不可用，请重新输入", diagnostic = ConnectionErrors.describe(e)) } }
         viewModelScope.launch {
+            while (isActive) {
+                delay(1000)
+                if (foreground) change { it.copy(extensionUi = ExtensionUiReducer.expire(it.extensionUi, System.currentTimeMillis())) }
+            }
+        }
+        viewModelScope.launch {
             for (event in events) {
                 try { handle(event) }
                 catch (e: CancellationException) { throw e }
@@ -96,6 +104,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun markUncertain(reason: String) {
+        extensionDisconnected()
         receiptDeadline?.cancel()
         stopAfterClear = null
         change { value -> value.copy(outbox = value.outbox?.let {
@@ -246,6 +255,9 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         require(info.long("protocolVersion") == 1L) { "服务器协议版本不兼容" }
         updates.serverVersion = info.text("serverVersion")
         updates.piVersion = info.text("piVersion")
+        val extensionSupported = info.array("capabilities").any { (it as? JsonPrimitive)?.let { p -> p.isString && p.content == "extensionUi" } == true }
+        change { it.copy(extensionUi = if (extensionSupported) it.extensionUi.copy(supported = true,
+            notice = "扩展交互能力已确认，等待会话待办快照。") else ExtensionUiState()) }
         change { it.copy(diagnostic = "步骤 3/3：读取工作空间列表") }
         try {
             val projects = api.restWith(configSnapshot, "/api/v1/projects").array("projects").mapNotNull { it as? JsonObject }.take(200)
@@ -283,7 +295,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         change { it.copy(sessionId = result.text("sessionId"), projectId = projectId, conversation = Conversation(),
             draftText = if (sameSession) it.draftText else "", draftType = if (sameSession) it.draftType else "prompt",
             outbox = if (sameSession) it.outbox else null, attachments = if (sameSession) it.attachments else emptyList(),
-            pendingCount = pending.size, historyCursor = null, connected = false, status = "会话已选择，正在连接 WebSocket", diagnostic = "项目已确认，正在建立会话实时连接") }
+            pendingCount = pending.size, historyCursor = null, connected = false,
+            extensionUi = if (sameSession) it.extensionUi.copy(snapshotReady = false) else ExtensionUiState(supported = it.extensionUi.supported,
+                notice = if (it.extensionUi.supported) "等待会话扩展待办快照。" else ExtensionUiState().notice),
+            commands = if (sameSession) it.commands else emptyList(),
+            extensionDrafts = if (sameSession) it.extensionDrafts else emptyMap(), extensionSelections = if (sameSession) it.extensionSelections else emptyMap(),
+            status = "会话已选择，正在连接 WebSocket", diagnostic = "项目已确认，正在建立会话实时连接") }
         persist()
         resync(); connect()
     }
@@ -341,8 +358,10 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             require(event.long("protocolVersion") == 1L) { "WebSocket 协议版本不兼容" }
             retries = 0
             change { it.copy(connected = true, serverReachable = true, status = if (pending.isEmpty()) "服务器已连接，会话实时通道已连接" else "实时通道已连接；有 ${pending.size} 个不确定命令，请检查历史", diagnostic = "WebSocket hello 已验证，协议版本 1") }
-            rpc("get_state"); rpc("get_available_models")
+            extensionDisconnected()
+            rpc("get_state"); rpc("get_available_models"); refreshCommands()
         }
+        handleExtensionUi(event)
         val r = event.obj("record")
         if (r.text("type") == "response") {
             val success = (r["success"] as? JsonPrimitive)?.booleanOrNull
@@ -374,6 +393,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             if (success == true) when (r.text("command")) {
                 "get_state" -> change { it.copy(conversation = it.conversation.copy(busy = data.flag("isStreaming")), model = data.obj("model").text("id")) }
                 "get_available_models" -> change { it.copy(models = data.array("models").mapNotNull { m -> m as? JsonObject }.take(500)) }
+                "get_commands" -> change { it.copy(commands = ExtensionUiProtocol.commands(data)) }
                 "get_session_stats" -> change { it.copy(status = "会话统计：${data.toString().take(1600)}") }
                 "set_model", "set_thinking_level", "set_session_name", "compact" -> change { it.copy(status = "${r.text("command")} 已完成") }
             }
@@ -402,6 +422,108 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         val session = state.value.sessionId
         val result = api.rest(PocketApi.query("/api/v1/sessions/$session/history", "limit", "50", "before", cursor))
         if (session == state.value.sessionId) change { it.copy(conversation = it.conversation.copy(rows = (EventReducer.history(result.array("items")) + it.conversation.rows).distinctBy { r -> r.id }.take(200)), historyCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull, status = "正在浏览更早历史；标题中的重新连接会回到最新状态") }
+    }
+
+    private fun extensionDisconnected() {
+        change { value -> value.copy(extensionUi = value.extensionUi.copy(snapshotReady = false,
+            deliveries = value.extensionUi.deliveries.mapValues { (_, delivery) ->
+                if (delivery.status == ExtensionUiDeliveryStatus.SENT) delivery.copy(status = ExtensionUiDeliveryStatus.UNCERTAIN) else delivery
+            })) }
+    }
+
+    private fun handleExtensionUi(event: JsonObject) {
+        val now = System.currentTimeMillis()
+        val before = state.value.extensionUi
+        when (event.text("type")) {
+            "extension_ui_pending" -> change { it.copy(extensionUi = ExtensionUiReducer.snapshot(it.extensionUi, event, now)) }
+            "extension_ui_ack", "extension_ui_rejected" -> {
+                val requestId = event.text("requestId")
+                val delivery = before.deliveries[requestId] ?: return
+                if (event.text("id") != delivery.transportId || requestId in before.resolved) return
+                if (event.text("type") == "extension_ui_ack" && event.text("status") != "accepted") return
+                val accepted = event.text("type") == "extension_ui_ack"
+                change { it.copy(extensionUi = it.extensionUi.copy(deliveries = it.extensionUi.deliveries +
+                    (requestId to delivery.copy(status = if (accepted) ExtensionUiDeliveryStatus.ACCEPTED else ExtensionUiDeliveryStatus.REJECTED)),
+                    notice = if (accepted) "桥接已接收扩展回复；不代表 Pi 回调已完成，等待请求结束事件。"
+                        else "扩展回复被拒绝；未自动重发。请等待待办快照或在服务器端检查。")) }
+            }
+            "extension_ui_resolved" -> if (event.long("seq") > state.value.conversation.seq)
+                change { it.copy(extensionUi = ExtensionUiReducer.resolved(it.extensionUi, event),
+                    extensionDrafts = it.extensionDrafts - event.text("requestId"), extensionSelections = it.extensionSelections - event.text("requestId")) }
+            "rpc" -> {
+                // Old replay must not reopen or reapply UI; snapshot is the authoritative pending list.
+                if (event.long("seq") <= state.value.conversation.seq) return
+                val request = ExtensionUiProtocol.parse(event.obj("record"), now) ?: return
+                val previousUi = state.value.extensionUi
+                val nextUi = ExtensionUiReducer.request(previousUi, request, now)
+                if (nextUi == previousUi) return
+                change { it.copy(extensionUi = nextUi) }
+                if (request.method == "set_editor_text" && state.value.extensionUi.suggestion != null) {
+                    val value = state.value
+                    if (value.draftText.isEmpty() && value.attachments.isEmpty() && value.outbox?.status !in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) {
+                        change { it.copy(draftText = it.extensionUi.suggestion.orEmpty(), extensionUi = it.extensionUi.copy(suggestion = null,
+                            notice = "扩展建议已填入空草稿；不会自动发送，请检查后手动发送。")) }
+                        persist()
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateExtensionDraft(requestId: String, text: String) {
+        if (requestId !in state.value.extensionUi.pending || requestId in state.value.extensionUi.deliveries) return
+        change { it.copy(extensionDrafts = it.extensionDrafts + (requestId to text.take(65536))) }
+    }
+    fun selectExtensionOption(requestId: String, option: String) {
+        val request = state.value.extensionUi.pending[requestId] ?: return
+        if (request.method != "select" || option !in request.options) return
+        change { it.copy(extensionSelections = it.extensionSelections + (requestId to option)) }
+    }
+    fun respondExtensionUi(requestId: String, response: JsonObject): Boolean {
+        val value = state.value
+        val ui = value.extensionUi
+        val request = ui.pending[requestId] ?: return false
+        if (!ui.supported || !ui.snapshotReady || !value.connected || request.expired(System.currentTimeMillis()) ||
+            requestId in ui.deliveries || requestId in ui.resolved || !ExtensionUiProtocol.validResponse(request, response)) return false
+        val transportId = java.util.UUID.randomUUID().toString()
+        // Record the attempt BEFORE handing bytes to OkHttp. Neither reconnect nor snapshot retries it.
+        change { it.copy(extensionUi = ui.copy(deliveries = (ui.deliveries +
+            (requestId to ExtensionUiDelivery(transportId, ExtensionUiDeliveryStatus.SENT))).entries.toList().takeLast(512).associate { entry -> entry.key to entry.value },
+            notice = "扩展回复已提交传输；等待桥接回执，不会自动重发。")) }
+        return try {
+            api.sendExtensionUiResponse(requestId, response, transportId)
+            true
+        } catch (_: Exception) {
+            change { it.copy(extensionUi = it.extensionUi.copy(deliveries = it.extensionUi.deliveries +
+                (requestId to ExtensionUiDelivery(transportId, ExtensionUiDeliveryStatus.UNCERTAIN)),
+                notice = "扩展回复传输状态不确定；可能已经送达，禁止自动重发，请等待快照。")) }
+            false
+        }
+    }
+    /** Only called by the explicit replace confirmation, never by incoming events. */
+    fun applyExtensionSuggestion(): Boolean {
+        val value = state.value
+        val text = value.extensionUi.suggestion ?: return false
+        if (value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) return false
+        change { it.copy(draftText = text, extensionUi = it.extensionUi.copy(suggestion = null,
+            notice = "已按你的确认替换草稿；未发送。")) }
+        persist()
+        return true
+    }
+    fun refreshCommands() { if (state.value.connected) rpc("get_commands") }
+    /** Extension /commands execute as prompt, never silently as queued steer/follow_up. */
+    fun executeCommand(name: String, args: String): Boolean {
+        val value = state.value
+        if (value.commands.none { it.name == name } || args.length > 65536) return false
+        if (value.conversation.busy) {
+            change { it.copy(status = "请等待任务空闲后再执行命令；运行中普通消息会转为调整任务，不保证扩展命令执行。") }
+            return false
+        }
+        if (value.draftText.isNotEmpty() || value.attachments.isNotEmpty() || value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) {
+            change { it.copy(status = "命令未执行：请先保留或处理现有草稿、附件与发送箱；不会覆盖你的输入。") }
+            return false
+        }
+        return send("/$name" + if (args.isBlank()) "" else " ${args.trim()}", "prompt")
     }
 
     fun rpc(type: String, fields: JsonObject = buildJsonObject {}, attachments: List<String> = emptyList()): Boolean =

@@ -131,7 +131,7 @@ pub fn router(app: App) -> Router {
 }
 async fn info(State(app): State<App>) -> Json<Value> {
     Json(
-        json!({"serverVersion":VERSION,"protocolVersion":PROTOCOL,"piVersion":app.manager.pi_version,"capabilities":["rpc","images","history","replay","serverUpdates"]}),
+        json!({"serverVersion":VERSION,"protocolVersion":PROTOCOL,"piVersion":app.manager.pi_version,"capabilities":["rpc","images","history","replay","serverUpdates","extensionUi"]}),
     )
 }
 async fn projects(State(app): State<App>) -> Json<Value> {
@@ -445,12 +445,22 @@ async fn websocket(mut socket: WebSocket, app: App, active: Arc<Active>, since: 
             }
         }
     }
+    if !send(&mut socket, &active.ui_snapshot().await).await { return; }
     loop {
         tokio::select! {
             message=socket.recv()=>match message {
                 Some(Ok(Message::Text(text)))=>{
                     let value=serde_json::from_str::<Value>(&text);
                     if let Ok(value)=value {
+                        if value["type"] == "extension_ui_response" {
+                            let accepted = active.ui_response(&value).await;
+                            let id = crate::extension_ui::bounded(&value["id"], 128).unwrap_or("");
+                            let request_id = crate::extension_ui::bounded(&value["requestId"], 128).unwrap_or("");
+                            let mut reply = json!({"type":if accepted {"extension_ui_ack"} else {"extension_ui_rejected"},"sessionId":active.id,"id":id,"requestId":request_id,"status":if accepted {"accepted"} else {"rejected"}});
+                            if !accepted { reply["error"] = json!("UI response unavailable"); }
+                            if !send(&mut socket, &reply).await { break; }
+                            continue;
+                        }
                         let id=value["id"].as_str().unwrap_or("").to_string();
                         let attachments=value.get("attachmentIds").map(|ids|serde_json::from_value::<Vec<String>>(ids.clone())).transpose();
                         let result=if value["type"]!="rpc" {Err("expected rpc envelope".into())} else if let Ok(attachments)=attachments {app.manager.send_command(&active,id.clone(),value["record"].clone(),attachments.unwrap_or_default()).await} else {Err("invalid attachmentIds".into())};
