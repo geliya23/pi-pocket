@@ -106,8 +106,12 @@ impl Manager {
     #[cfg(test)]
     pub(crate) fn history_test_manager(config: Arc<Config>, media: Arc<MediaStore>) -> Self {
         Self {
-            config, media, active: Mutex::new(None), switch: Mutex::new(()),
-            pi_version: "1.8.0".into(), draining: AtomicBool::new(false),
+            config,
+            media,
+            active: Mutex::new(None),
+            switch: Mutex::new(()),
+            pi_version: "1.8.0".into(),
+            draining: AtomicBool::new(false),
         }
     }
     pub async fn new(config: Arc<Config>) -> Result<Arc<Self>> {
@@ -412,46 +416,82 @@ impl Active {
         if self.exited.load(Ordering::SeqCst) || !self.startup_ready.load(Ordering::SeqCst) {
             return Err("history probe unavailable".into());
         }
-        let _slot = self.internal_probes.slots.try_acquire().map_err(|_| "history probe busy")?;
-        let permit = self.tx.try_reserve().map_err(|_| "history probe queue full")?;
+        let _slot = self
+            .internal_probes
+            .slots
+            .try_acquire()
+            .map_err(|_| "history probe busy")?;
+        let permit = self
+            .tx
+            .try_reserve()
+            .map_err(|_| "history probe queue full")?;
         let id = format!("bridge-history-{}", uuid::Uuid::new_v4());
         let (tx, rx) = oneshot::channel();
-        self.internal_probes.pending.lock().map_err(|_| "history probe unavailable")?
+        self.internal_probes
+            .pending
+            .lock()
+            .map_err(|_| "history probe unavailable")?
             .insert(id.clone(), InternalProbe { command, reply: tx });
-        let _cleanup = ProbeGuard { probes: &self.internal_probes, id: &id };
+        let _cleanup = ProbeGuard {
+            probes: &self.internal_probes,
+            id: &id,
+        };
         let mut record = json!({"type":command});
-        if let Some(since) = since { record["since"] = json!(since); }
-        permit.send(Outgoing { id: id.clone(), record, attachments: vec![] });
+        if let Some(since) = since {
+            record["since"] = json!(since);
+        }
+        permit.send(Outgoing {
+            id: id.clone(),
+            record,
+            attachments: vec![],
+        });
         match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
             Ok(Ok(Ok(data))) => Ok(data),
             _ => Err("history probe unavailable".into()),
         }
     }
     fn history_response(&self, record: &Value, bytes: usize) -> bool {
-        let Some(id) = record.get("id").and_then(Value::as_str)
-            .filter(|id| id.starts_with("bridge-history-")) else { return false; };
+        let Some(id) = record
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| id.starts_with("bridge-history-"))
+        else {
+            return false;
+        };
         // Swallow late/unknown internal IDs too: Android must never observe these receipts.
         if let Ok(mut pending) = self.internal_probes.pending.lock() {
             if let Some(probe) = pending.remove(id) {
-                let valid = bytes <= MAX_INTERNAL_REPLY && record["type"] == "response"
-                    && record["command"] == probe.command && record["success"] == true
+                let valid = bytes <= MAX_INTERNAL_REPLY
+                    && record["type"] == "response"
+                    && record["command"] == probe.command
+                    && record["success"] == true
                     && record["data"].is_object();
-                let result = if valid { Ok(record["data"].clone()) } else { Err(()) };
+                let result = if valid {
+                    Ok(record["data"].clone())
+                } else {
+                    Err(())
+                };
                 let _ = probe.reply.send(result);
             }
         }
         true
     }
     fn fail_history_probe(&self, id: &str) -> bool {
-        if !id.starts_with("bridge-history-") { return false; }
+        if !id.starts_with("bridge-history-") {
+            return false;
+        }
         if let Ok(mut pending) = self.internal_probes.pending.lock() {
-            if let Some(probe) = pending.remove(id) { let _ = probe.reply.send(Err(())); }
+            if let Some(probe) = pending.remove(id) {
+                let _ = probe.reply.send(Err(()));
+            }
         }
         true
     }
     fn fail_history_probes(&self) {
         if let Ok(mut pending) = self.internal_probes.pending.lock() {
-            for (_, probe) in pending.drain() { let _ = probe.reply.send(Err(())); }
+            for (_, probe) in pending.drain() {
+                let _ = probe.reply.send(Err(()));
+            }
         }
     }
 
@@ -1013,26 +1053,35 @@ mod tests {
     #[tokio::test]
     async fn public_emit_projects_images_before_replay_and_journal() {
         let (dir, mut active, _rx) = ui_active().await;
-        let config = Arc::new(serde_json::from_value::<Config>(json!({
-            "stateDir":dir.path(),"tokenFile":dir.path().join("token"),
-            "adminTokenFile":dir.path().join("admin"),
-            "projects":[{"id":"test","name":"Test","path":dir.path()}]
-        })).unwrap());
+        let config = Arc::new(
+            serde_json::from_value::<Config>(json!({
+                "stateDir":dir.path(),"tokenFile":dir.path().join("token"),
+                "adminTokenFile":dir.path().join("admin"),
+                "projects":[{"id":"test","name":"Test","path":dir.path()}]
+            }))
+            .unwrap(),
+        );
         let media = MediaStore::new(config).await.unwrap();
         let inner = Arc::get_mut(&mut active).unwrap();
         inner.id = "12345678-1234-4234-8234-123456789abc".into();
         inner.media = Some(media.clone());
         let encoded = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
-        active.emit(json!({"type":"rpc","record":{"type":"message_end","message":{
-            "role":"user","content":[{"type":"image","mimeType":"image/png","data":encoded}]
-        }}})).await;
+        active
+            .emit(
+                json!({"type":"rpc","record":{"type":"message_end","message":{
+                    "role":"user","content":[{"type":"image","mimeType":"image/png","data":encoded}]
+                }}}),
+            )
+            .await;
         let replay = active.replay(0).await.unwrap();
         let image = &replay[0]["record"]["message"]["content"][0];
         let id = image["mediaId"].as_str().unwrap();
         assert_eq!(media.read(id).await.unwrap().1, b"\x89PNG\r\n\x1a\n");
         assert!(image.get("data").is_none());
         assert!(!replay[0].to_string().contains(&encoded));
-        let journal = tokio::fs::read_to_string(dir.path().join("bridge.events")).await.unwrap();
+        let journal = tokio::fs::read_to_string(dir.path().join("bridge.events"))
+            .await
+            .unwrap();
         assert!(journal.contains(id));
         assert!(!journal.contains(&encoded));
     }
@@ -1041,12 +1090,14 @@ mod tests {
         let (_dir, active, _rx) = ui_active().await;
         active.emit(json!({"type":"rpc","record":{"type":"message_update","text":"汉".repeat(180_000)}})).await;
         let replay = active.replay(0).await.unwrap();
-        assert_eq!(replay[0]["record"]["type"],"bridge_incomplete");
-        assert_eq!(replay[0]["settled"],true);
-        assert_eq!(replay[0]["seq"],1);
+        assert_eq!(replay[0]["record"]["type"], "bridge_incomplete");
+        assert_eq!(replay[0]["settled"], true);
+        assert_eq!(replay[0]["seq"], 1);
         assert!(replay[0].to_string().len() < 512 * 1024);
-        active.emit(json!({"type":"rpc","record":{"type":"agent_settled"}})).await;
-        assert_eq!(active.replay(1).await.unwrap()[0]["seq"],2);
+        active
+            .emit(json!({"type":"rpc","record":{"type":"agent_settled"}}))
+            .await;
+        assert_eq!(active.replay(1).await.unwrap()[0]["seq"], 2);
     }
     fn ui_envelope(id: &str, response: Value) -> Value {
         json!({"type":"extension_ui_response","id":uuid::Uuid::new_v4().to_string(),"requestId":id,"response":response})
@@ -1149,69 +1200,86 @@ mod tests {
     }
     async fn next_history(rx: &mut mpsc::Receiver<Outgoing>) -> Outgoing {
         tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await.unwrap().unwrap()
+            .await
+            .unwrap()
+            .unwrap()
     }
     fn history_reply(active: &Active, command: &Outgoing, data: Value) {
         let response = json!({"type":"response","command":command.record["type"],
             "id":command.id,"success":true,"data":data});
-        assert!(active.history_response(&response,response.to_string().len()));
+        assert!(active.history_response(&response, response.to_string().len()));
     }
     fn history_request<'a>(
-        path: &'a std::path::Path, manager: &'a Manager, active: &Arc<Active>,
-        before: Option<&'a str>, branch_id: Option<&'a str>,
+        path: &'a std::path::Path,
+        manager: &'a Manager,
+        active: &Arc<Active>,
+        before: Option<&'a str>,
+        branch_id: Option<&'a str>,
     ) -> crate::history::HistoryRequest<'a> {
         crate::history::HistoryRequest {
-            path, project:"test",session:"session",before,branch_id,limit:1,seq:0,
-            manager,active:Some(active.clone()),media:&manager.media,
+            path,
+            project: "test",
+            session: "session",
+            before,
+            branch_id,
+            limit: 1,
+            seq: 0,
+            manager,
+            active: Some(active.clone()),
+            media: &manager.media,
         }
     }
     async fn history_manager(dir: &std::path::Path, active: Arc<Active>) -> Manager {
         let config: Config = serde_json::from_value(json!({
             "stateDir":dir,"tokenFile":dir.join("token"),"adminTokenFile":dir.join("admin"),
             "projects":[{"id":"test","name":"Test","path":dir}]
-        })).unwrap();
+        }))
+        .unwrap();
         let config = Arc::new(config);
         let media = MediaStore::new(config.clone()).await.unwrap();
-        let manager = Manager::history_test_manager(config,media);
+        let manager = Manager::history_test_manager(config, media);
         *manager.active.lock().await = Some(active);
         manager
     }
 
     #[tokio::test]
     async fn internal_history_probe_correlates_and_never_emits_client_receipts() {
-        let (dir,active,mut rx) = ui_active().await;
+        let (dir, active, mut rx) = ui_active().await;
         let mut live = active.live.subscribe();
-        let request = active.history_probe("get_entries",Some("disk-last"));
+        let request = active.history_probe("get_entries", Some("disk-last"));
         let responder = async {
             let outgoing = next_history(&mut rx).await;
-            assert_eq!(outgoing.record["since"],"disk-last");
+            assert_eq!(outgoing.record["since"], "disk-last");
             assert!(outgoing.id.starts_with("bridge-history-"));
-            assert!(!active.history_response(&json!({"type":"response","id":"client-id"}),12));
-            history_reply(&active,&outgoing,json!({"entries":[],"leafId":null}));
+            assert!(!active.history_response(&json!({"type":"response","id":"client-id"}), 12));
+            history_reply(&active, &outgoing, json!({"entries":[],"leafId":null}));
             // A delayed duplicate is swallowed too.
-            history_reply(&active,&outgoing,json!({"entries":[],"leafId":"other"}));
+            history_reply(&active, &outgoing, json!({"entries":[],"leafId":"other"}));
         };
-        let (result,()) = tokio::join!(request,responder);
+        let (result, ()) = tokio::join!(request, responder);
         assert!(result.unwrap()["leafId"].is_null());
         assert!(live.try_recv().is_err());
         assert!(active.replay(0).await.unwrap().is_empty());
-        assert_eq!(active.seq.load(Ordering::SeqCst),0);
+        assert_eq!(active.seq.load(Ordering::SeqCst), 0);
         assert!(active.settled.load(Ordering::SeqCst));
         assert!(active.pending_work.lock().await.is_empty());
         assert!(active.internal_probes.pending.lock().unwrap().is_empty());
         assert!(!dir.path().join("bridge.events").exists());
-        assert!(active.history_probe("get_entries",None).await.is_err());
-        assert!(active.history_probe("get_messages",None).await.is_err());
+        assert!(active.history_probe("get_entries", None).await.is_err());
+        assert!(active.history_probe("get_messages", None).await.is_err());
     }
 
     #[tokio::test]
     async fn internal_history_response_validation_and_write_failure_are_closed() {
-        let (_dir,active,mut rx) = ui_active().await;
+        let (_dir, active, mut rx) = ui_active().await;
         for case in 0..5 {
-            let request = active.history_probe("get_entries",Some("last"));
+            let request = active.history_probe("get_entries", Some("last"));
             let responder = async {
                 let outgoing = next_history(&mut rx).await;
-                if case == 4 { assert!(active.fail_history_probe(&outgoing.id)); return; }
+                if case == 4 {
+                    assert!(active.fail_history_probe(&outgoing.id));
+                    return;
+                }
                 let mut response = json!({"type":"response","command":"get_entries",
                     "id":outgoing.id,"success":true,"data":{"entries":[],"leafId":"last"}});
                 match case {
@@ -1220,50 +1288,71 @@ mod tests {
                     2 => response["data"] = Value::Null,
                     _ => {}
                 }
-                let bytes = if case == 3 { MAX_INTERNAL_REPLY+1 } else { response.to_string().len() };
-                assert!(active.history_response(&response,bytes));
+                let bytes = if case == 3 {
+                    MAX_INTERNAL_REPLY + 1
+                } else {
+                    response.to_string().len()
+                };
+                assert!(active.history_response(&response, bytes));
             };
-            let (result,()) = tokio::join!(request,responder);
+            let (result, ()) = tokio::join!(request, responder);
             assert!(result.is_err());
             assert!(active.internal_probes.pending.lock().unwrap().is_empty());
         }
         assert!(!active.fail_history_probe("client-id"));
-        for _ in 0..8 { assert!(active.queue_ui(ui::cancel("fill"))); }
-        assert!(active.history_probe("get_entries",Some("last")).await.is_err());
+        for _ in 0..8 {
+            assert!(active.queue_ui(ui::cancel("fill")));
+        }
+        assert!(active
+            .history_probe("get_entries", Some("last"))
+            .await
+            .is_err());
         assert!(active.internal_probes.pending.lock().unwrap().is_empty());
-        for _ in 0..8 { rx.recv().await.unwrap(); }
+        for _ in 0..8 {
+            rx.recv().await.unwrap();
+        }
     }
 
     #[tokio::test]
     async fn internal_probe_cancellation_inflight_and_eof_are_bounded() {
-        let (_dir,active,mut rx) = ui_active().await;
+        let (_dir, active, mut rx) = ui_active().await;
         let mut tasks = Vec::new();
         for _ in 0..4 {
             let active = active.clone();
-            tasks.push(tokio::spawn(async move { active.history_probe("get_session_stats",None).await }));
+            tasks.push(tokio::spawn(async move {
+                active.history_probe("get_session_stats", None).await
+            }));
             next_history(&mut rx).await;
         }
-        assert_eq!(active.internal_probes.pending.lock().unwrap().len(),4);
-        assert!(active.history_probe("get_session_stats",None).await.is_err());
+        assert_eq!(active.internal_probes.pending.lock().unwrap().len(), 4);
+        assert!(active
+            .history_probe("get_session_stats", None)
+            .await
+            .is_err());
         // Process EOF/exit invalidates every waiter without generating client responses.
         active.fail_history_probes();
-        for task in tasks { assert!(task.await.unwrap().is_err()); }
-        assert_eq!(active.internal_probes.slots.available_permits(),4);
-        let waiting = active.history_probe("get_entries",Some("last"));
-        let cancel = tokio::time::timeout(std::time::Duration::from_millis(10),waiting).await;
+        for task in tasks {
+            assert!(task.await.unwrap().is_err());
+        }
+        assert_eq!(active.internal_probes.slots.available_permits(), 4);
+        let waiting = active.history_probe("get_entries", Some("last"));
+        let cancel = tokio::time::timeout(std::time::Duration::from_millis(10), waiting).await;
         assert!(cancel.is_err());
         let late = next_history(&mut rx).await;
         assert!(active.internal_probes.pending.lock().unwrap().is_empty());
-        history_reply(&active,&late,json!({"entries":[],"leafId":"last"}));
-        assert_eq!(active.internal_probes.slots.available_permits(),4);
-        active.exited.store(true,Ordering::SeqCst);
-        assert!(active.history_probe("get_session_stats",None).await.is_err());
+        history_reply(&active, &late, json!({"entries":[],"leafId":"last"}));
+        assert_eq!(active.internal_probes.slots.available_permits(), 4);
+        active.exited.store(true, Ordering::SeqCst);
+        assert!(active
+            .history_probe("get_session_stats", None)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
     async fn active_history_obeys_live_older_leaf_null_and_conservative_cursor_changes() {
-        let (dir,active,mut rx) = ui_active().await;
-        let manager = history_manager(dir.path(),active.clone()).await;
+        let (dir, active, mut rx) = ui_active().await;
+        let manager = history_manager(dir.path(), active.clone()).await;
         let path = dir.path().join("history.jsonl");
         tokio::fs::write(&path,concat!(
             "{\"type\":\"session\",\"version\":3,\"id\":\"native-different-id\"}\n",
@@ -1300,10 +1389,14 @@ mod tests {
         for leaf in [json!("a"),Value::Null] {
             let serve = crate::history::history(history_request(&path,&manager,&active,None,None));
             let responder = async {
-                for _ in 0..2 {
-                    let outgoing = next_history(&mut rx).await;
-                    history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
-                }
+                let outgoing = next_history(&mut rx).await;
+                history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
+                let outgoing = next_history(&mut rx).await;
+                history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
+                let outgoing = next_history(&mut rx).await;
+                history_reply(&active,&outgoing,json!({"entries":[],"leafId":leaf}));
+                let outgoing = next_history(&mut rx).await;
+                history_reply(&active,&outgoing,json!({"totalMessages":2,"sessionId":"native-different-id","sessionFile":path}));
             };
             let (page,()) = tokio::join!(serve,responder);
             let page = page.unwrap();
@@ -1359,16 +1452,25 @@ mod tests {
             });
             let responder = async {
                 let outgoing = next_history(&mut rx).await;
+                assert_eq!(outgoing.record["type"],"get_session_stats");
+                history_reply(&active,&outgoing,json!({"totalMessages":1,"sessionId":"native","sessionFile":path}));
                 match case {
-                    0 => history_reply(&active,&outgoing,json!({"entries":[{"id":"new"}],"leafId":"last"})),
-                    1 => history_reply(&active,&outgoing,json!({"entries":[],"leafId":"unknown"})),
+                    0 => {
+                        let outgoing = next_history(&mut rx).await;
+                        history_reply(&active,&outgoing,json!({"entries":[{"id":"new"}],"leafId":"last"}));
+                    }
+                    1 => {
+                        let outgoing = next_history(&mut rx).await;
+                        history_reply(&active,&outgoing,json!({"entries":[],"leafId":"unknown"}));
+                    }
                     _ => {
                         let (_other_dir,reopened,_other_rx) = ui_active().await;
                         assert_ne!(active.history_generation,reopened.history_generation);
                         *manager.active.lock().await = Some(reopened);
-                        history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));
-                        let outgoing = next_history(&mut rx).await;
-                        history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));
+                        for _ in 0..3 {
+                            let outgoing = next_history(&mut rx).await;
+                            history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));
+                        }
                     }
                 }
             };
@@ -1386,6 +1488,9 @@ mod tests {
         tokio::fs::write(&path,original).await.unwrap();
         let serve = crate::history::history(history_request(&path,&manager,&active,None,None));
         let responder = async {
+            let outgoing = next_history(&mut rx).await;
+            assert_eq!(outgoing.record["type"],"get_session_stats");
+            history_reply(&active,&outgoing,json!({"totalMessages":0,"sessionId":"native","sessionFile":path}));
             let outgoing = next_history(&mut rx).await;
             tokio::fs::write(&path,format!("{original}{{\"type\":\"custom\",\"id\":\"new\",\"parentId\":\"last\"}}\n")).await.unwrap();
             history_reply(&active,&outgoing,json!({"entries":[],"leafId":"last"}));

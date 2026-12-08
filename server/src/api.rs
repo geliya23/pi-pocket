@@ -138,14 +138,24 @@ async fn info(State(app): State<App>) -> Json<Value> {
 // This endpoint accepts only an opaque UUID; no path, URL proxy or redirect.
 // The enclosing API middleware authenticates with the connection token, not admin.
 async fn media(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
-    let (mime, bytes) = app.manager.media.read(&id).await.ok_or_else(|| ApiError(
-        StatusCode::NOT_FOUND, "media_unavailable", "Image unavailable or expired".into(),
-    ))?;
+    let (mime, bytes) = app.manager.media.read(&id).await.ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "media_unavailable",
+            "Image unavailable or expired".into(),
+        )
+    })?;
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert("content-type", mime.parse().map_err(|_| internal())?);
-    headers.insert("cache-control", "private, no-store".parse().map_err(|_| internal())?);
-    headers.insert("x-content-type-options", "nosniff".parse().map_err(|_| internal())?);
+    headers.insert(
+        "cache-control",
+        "private, no-store".parse().map_err(|_| internal())?,
+    );
+    headers.insert(
+        "x-content-type-options",
+        "nosniff".parse().map_err(|_| internal())?,
+    );
     Ok(response)
 }
 async fn projects(State(app): State<App>) -> Json<Value> {
@@ -192,8 +202,14 @@ async fn sessions(
     .map(Json)
     .map_err(|error| {
         if error.to_string() == "session_index_limit" {
-            ApiError(StatusCode::UNPROCESSABLE_ENTITY, "session_index_limit", "Session index limit exceeded".into())
-        } else { bridge_error(error) }
+            ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "session_index_limit",
+                "Session index limit exceeded".into(),
+            )
+        } else {
+            bridge_error(error)
+        }
     })
 }
 #[derive(Deserialize)]
@@ -227,33 +243,90 @@ async fn history(
     Path(id): Path<String>,
     Query(page): Query<HistoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let active = app.manager.active.lock().await.clone()
+    let active = app
+        .manager
+        .active
+        .lock()
+        .await
+        .clone()
         .filter(|active| active.id == id && !active.exited.load(Ordering::SeqCst));
     // Replay from BEFORE disk acquisition. Events racing this read must not be skipped.
-    let seq = active.as_ref().map(|active| active.seq.load(Ordering::SeqCst)).unwrap_or(0);
-    let located = storage::locate(&app.config, &id).await.map_err(|_| internal())?;
+    let seq = active
+        .as_ref()
+        .map(|active| active.seq.load(Ordering::SeqCst))
+        .unwrap_or(0);
+    let located = storage::locate(&app.config, &id)
+        .await
+        .map_err(|_| internal())?;
     let (path, project) = match located {
         Some(session) => (session.path, session.project),
         None => match &active {
-            Some(active) => (app.config.sessions_dir(&active.project).join(format!("{id}.jsonl")), active.project.clone()),
-            None => return Err(ApiError(StatusCode::NOT_FOUND, "not_found", "Unknown session".into())),
+            Some(active) => (
+                app.config
+                    .sessions_dir(&active.project)
+                    .join(format!("{id}.jsonl")),
+                active.project.clone(),
+            ),
+            None => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Unknown session".into(),
+                ))
+            }
         },
     };
-    if active.as_ref().is_some_and(|active| active.project != project) {
-        return Err(ApiError(StatusCode::CONFLICT, "history_changed", "History changed; synchronize again".into()));
+    if active
+        .as_ref()
+        .is_some_and(|active| active.project != project)
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "history_changed",
+            "History changed; synchronize again".into(),
+        ));
     }
     storage::history(storage::HistoryRequest {
-        path: &path, project: &project, session: &id,
-        before: page.before.as_deref(), branch_id: page.branch_id.as_deref(),
-        limit: page.limit.unwrap_or(50).clamp(1, 100), seq,
-        manager: &app.manager, active, media: &app.manager.media,
-    }).await.map(Json).map_err(|error| {
+        path: &path,
+        project: &project,
+        session: &id,
+        before: page.before.as_deref(),
+        branch_id: page.branch_id.as_deref(),
+        limit: page.limit.unwrap_or(50).clamp(1, 100),
+        seq,
+        manager: &app.manager,
+        active,
+        media: &app.manager.media,
+    })
+    .await
+    .map(Json)
+    .map_err(|error| {
         let (status, code, message) = match error {
-            storage::HistoryError::InvalidCursor => (StatusCode::BAD_REQUEST, "invalid_request", "Invalid history cursor"),
-            storage::HistoryError::Changed => (StatusCode::CONFLICT, "history_changed", "History changed; synchronize again"),
-            storage::HistoryError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "history_unavailable", "History temporarily unavailable; try again"),
-            storage::HistoryError::InvalidHistory => (StatusCode::CONFLICT, "invalid_history", "History cannot be read safely"),
-            storage::HistoryError::Limit => (StatusCode::PAYLOAD_TOO_LARGE, "history_limit", "History exceeds safe limits"),
+            storage::HistoryError::InvalidCursor => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Invalid history cursor",
+            ),
+            storage::HistoryError::Changed => (
+                StatusCode::CONFLICT,
+                "history_changed",
+                "History changed; synchronize again",
+            ),
+            storage::HistoryError::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "History temporarily unavailable; try again",
+            ),
+            storage::HistoryError::InvalidHistory => (
+                StatusCode::CONFLICT,
+                "invalid_history",
+                "History cannot be read safely",
+            ),
+            storage::HistoryError::Limit => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "history_limit",
+                "History exceeds safe limits",
+            ),
         };
         ApiError(status, code, message.into())
     })

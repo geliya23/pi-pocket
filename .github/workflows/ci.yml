@@ -125,7 +125,11 @@ jobs:
           node --check scripts/native_bridge_ui_acceptance.mjs
           chmod +x native-server/server/target/x86_64-unknown-linux-musl/release/pi-pocket-server
           node scripts/native_bridge_ui_acceptance.mjs --server-command "$GITHUB_WORKSPACE/native-server/server/target/x86_64-unknown-linux-musl/release/pi-pocket-server" --pi-command "$RUNNER_TEMP/native-pi/node_modules/.bin/pi"
-  protocol-and-release:
+         - name: Exercise real P3 history and media without inference
+         run: |
+           node --check scripts/native_history_acceptance.mjs
+           node scripts/native_history_acceptance.mjs --server-command "$GITHUB_WORKSPACE/native-server/server/target/x86_64-unknown-linux-musl/release/pi-pocket-server" --pi-command "$RUNNER_TEMP/native-pi/node_modules/.bin/pi"
+   protocol-and-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

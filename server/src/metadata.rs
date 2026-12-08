@@ -7,7 +7,19 @@ fn fields(value: &mut Value, allowed: &[&str]) {
     }
 }
 fn model(value: &mut Value) {
-    fields(value, &["id", "provider", "name", "reasoning", "input", "contextWindow", "maxTokens", "cost"]);
+    fields(
+        value,
+        &[
+            "id",
+            "provider",
+            "name",
+            "reasoning",
+            "input",
+            "contextWindow",
+            "maxTokens",
+            "cost",
+        ],
+    );
     if let Some(cost) = value.get_mut("cost") {
         fields(cost, &["input", "output", "cacheRead", "cacheWrite"]);
     }
@@ -17,27 +29,48 @@ pub fn project(record: &mut Value) {
         return;
     }
     let command = record["command"].as_str().unwrap_or("").to_owned();
-    let Some(data) = record.get_mut("data") else { return; };
+    let Some(data) = record.get_mut("data") else {
+        return;
+    };
     match command.as_str() {
         "get_state" => {
             if let Some(object) = data.as_object_mut() {
                 object.remove("sessionFile");
             }
-            if let Some(value) = data.get_mut("model") { model(value); }
+            if let Some(value) = data.get_mut("model") {
+                model(value);
+            }
         }
         "get_available_models" => {
             let models = data.get_mut("models").and_then(Value::as_array_mut);
             if let Some(models) = models {
                 models.truncate(500);
-                for value in models { model(value); }
+                for value in models {
+                    model(value);
+                }
             }
             fields(data, &["models"]);
         }
         "set_model" => model(data),
         "get_session_stats" => {
-            fields(data, &["userMessages", "assistantMessages", "toolCalls", "toolResults", "totalMessages", "tokens", "cost", "contextUsage"]);
+            fields(
+                data,
+                &[
+                    "userMessages",
+                    "assistantMessages",
+                    "toolCalls",
+                    "toolResults",
+                    "totalMessages",
+                    "tokens",
+                    "cost",
+                    "contextUsage",
+                ],
+            );
             if let Some(tokens) = data.get_mut("tokens") {
-                fields(tokens, &["input", "output", "cacheRead", "cacheWrite", "total"]);
+                fields(
+                    tokens,
+                    &["input", "output", "cacheRead", "cacheWrite", "total"],
+                );
             }
             if let Some(context) = data.get_mut("contextUsage") {
                 fields(context, &["tokens", "contextWindow", "percent"]);
@@ -62,7 +95,8 @@ mod tests {
                 "get_available_models" => json!({"models":[raw]}),
                 _ => raw.clone(),
             };
-            let mut record = json!({"type":"response","success":true,"command":command,"data":data});
+            let mut record =
+                json!({"type":"response","success":true,"command":command,"data":data});
             project(&mut record);
             assert!(!record.to_string().contains("sentinel"));
             assert!(record.to_string().contains("image"));
@@ -77,6 +111,6 @@ mod tests {
         assert!(!record.to_string().contains("sentinel"));
         assert!(record["data"]["tokens"]["total"].is_null());
         assert!(record["data"]["contextUsage"].is_null());
-        assert_eq!(record["data"]["totalMessages"],3);
+        assert_eq!(record["data"]["totalMessages"], 3);
     }
 }

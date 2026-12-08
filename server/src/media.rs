@@ -139,16 +139,28 @@ impl MediaStore {
     pub async fn project(&self, value: &mut Value, project: &str, session: &str) {
         let mut index = self.inner.lock().await;
         let available = self.refresh(&mut index, now()).is_ok();
-        let authorized = safe_id(project)
-            && canonical_uuid(session)
-            && self.config.project(project).is_some();
+        let authorized =
+            safe_id(project) && canonical_uuid(session) && self.config.project(project).is_some();
         let owner = if authorized {
-            Owner { project: project.to_owned(), session: session.to_owned() }
+            Owner {
+                project: project.to_owned(),
+                session: session.to_owned(),
+            }
         } else {
             // Do not copy an unbounded caller-supplied owner string on failure.
-            Owner { project: String::new(), session: String::new() }
+            Owner {
+                project: String::new(),
+                session: String::new(),
+            }
         };
-        self.walk(value, 0, &mut Record::default(), &mut index, &owner, available && authorized);
+        self.walk(
+            value,
+            0,
+            &mut Record::default(),
+            &mut index,
+            &owner,
+            available && authorized,
+        );
     }
 
     /// Call only after connection authentication. Never returns a filesystem path.
@@ -427,7 +439,10 @@ impl MediaStore {
             if !canonical_uuid(id) || !matches!(extension, "bin" | "json" | "tmp") {
                 return Err("invalid media name".into());
             }
-            files.entry(id.to_owned()).or_default().insert(extension.to_owned());
+            files
+                .entry(id.to_owned())
+                .or_default()
+                .insert(extension.to_owned());
         }
         let mut next = Index::default();
         for (id, extensions) in files {
@@ -456,14 +471,19 @@ impl MediaStore {
                 return Err("missing media blob".into());
             }
             let blob = fs::symlink_metadata(self.path(&id, "bin"))?;
-            if !private_regular(&blob) || blob.file_type().is_symlink() || blob.len() != meta.size as u64 {
+            if !private_regular(&blob)
+                || blob.file_type().is_symlink()
+                || blob.len() != meta.size as u64
+            {
                 return Err("invalid media blob".into());
             }
             if next.entries.len() >= MAX_FILES || next.bytes.saturating_add(meta.size) > MAX_BYTES {
                 return Err("media quota".into());
             }
             next.bytes += meta.size;
-            next.digests.entry(meta.digest.clone()).or_insert_with(|| id.clone());
+            next.digests
+                .entry(meta.digest.clone())
+                .or_insert_with(|| id.clone());
             next.entries.insert(id, meta);
         }
         *index = next;
@@ -478,11 +498,17 @@ fn valid_metadata(meta: &Metadata, id: &str, timestamp: u64) -> bool {
         && meta.size > 0
         && meta.size <= MAX_IMAGE
         && meta.digest.len() == 64
-        && meta.digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && meta
+            .digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && meta.created_at <= timestamp
         && !meta.owners.is_empty()
         && meta.owners.len() <= MAX_OWNERS
-        && meta.owners.iter().all(|o| safe_id(&o.project) && canonical_uuid(&o.session))
+        && meta
+            .owners
+            .iter()
+            .all(|o| safe_id(&o.project) && canonical_uuid(&o.session))
 }
 fn canonical_uuid(id: &str) -> bool {
     id.len() == 36 && Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
@@ -510,7 +536,10 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 fn private_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -560,16 +589,21 @@ fn read_regular(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let file = options.open(path)?;
     let opened = file.metadata()?;
     let after = fs::symlink_metadata(path)?;
-    if !private_regular(&opened) || !private_regular(&after) || after.file_type().is_symlink()
-        || opened.len() != before.len() || after.len() != before.len()
+    if !private_regular(&opened)
+        || !private_regular(&after)
+        || after.file_type().is_symlink()
+        || opened.len() != before.len()
+        || after.len() != before.len()
     {
         return Err(io::Error::other("media file changed"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if before.dev() != opened.dev() || before.ino() != opened.ino()
-            || after.dev() != opened.dev() || after.ino() != opened.ino()
+        if before.dev() != opened.dev()
+            || before.ino() != opened.ino()
+            || after.dev() != opened.dev()
+            || after.ino() != opened.ino()
         {
             return Err(io::Error::other("media file changed"));
         }
@@ -590,12 +624,21 @@ mod tests {
     const SESSION2: &str = "abcdef12-1234-4234-8234-123456789abc";
     fn config(root: &Path) -> Arc<Config> {
         Arc::new(Config {
-            bind: "127.0.0.1:8787".into(), pi_command: "pi".into(),
-            token_file: root.join("token"), admin_token_file: root.join("admin"),
+            bind: "127.0.0.1:8787".into(),
+            pi_command: "pi".into(),
+            token_file: root.join("token"),
+            admin_token_file: root.join("admin"),
             state_dir: root.to_owned(),
-            projects: vec![crate::config::Project { id: "p".into(), name: "P".into(), path: root.to_owned() }],
-            idle_timeout_seconds: 300, tls_cert_file: None, tls_key_file: None,
-            update_public_key_file: None, update_service_name: None,
+            projects: vec![crate::config::Project {
+                id: "p".into(),
+                name: "P".into(),
+                path: root.to_owned(),
+            }],
+            idle_timeout_seconds: 300,
+            tls_cert_file: None,
+            tls_key_file: None,
+            update_public_key_file: None,
+            update_service_name: None,
         })
     }
     fn png(tag: u8, size: usize) -> Vec<u8> {
@@ -611,7 +654,9 @@ mod tests {
         let store = MediaStore::new(config(root.path())).await.unwrap();
         (root, store)
     }
-    fn id(value: &Value) -> &str { value["mediaId"].as_str().unwrap() }
+    fn id(value: &Value) -> &str {
+        value["mediaId"].as_str().unwrap()
+    }
 
     #[tokio::test]
     async fn recursive_projection_and_cross_record_dedup() {
@@ -629,7 +674,10 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.as_object().unwrap().len(), 4);
         assert!(canonical_uuid(id(first)));
-        assert_eq!(store.read(id(first)).await, Some(("image/png".into(), bytes.clone())));
+        assert_eq!(
+            store.read(id(first)).await,
+            Some(("image/png".into(), bytes.clone()))
+        );
         let mut next = native(&bytes);
         store.project(&mut next, "p", SESSION2).await;
         assert_eq!(id(first), id(&next));
@@ -652,7 +700,14 @@ mod tests {
             {"type":"image","mediaId":"../../escape"}
         ]);
         store.project(&mut value, "p", SESSION).await;
-        let reasons = ["invalid_image", "unsupported_mime", "invalid_image", "invalid_image", "image_too_large", "expired"];
+        let reasons = [
+            "invalid_image",
+            "unsupported_mime",
+            "invalid_image",
+            "invalid_image",
+            "image_too_large",
+            "expired",
+        ];
         for (node, reason) in value.as_array().unwrap().iter().zip(reasons) {
             assert_eq!(node, &json!({"type":"image","mediaUnavailable":reason}));
         }
@@ -663,13 +718,21 @@ mod tests {
     async fn record_unique_and_decoded_byte_limits() {
         let (_dir, store) = setup().await;
         let mut value = json!([
-            native(&png(1, 100)), native(&png(1, 100)), native(&png(2, 100)),
-            native(&png(3, 100)), native(&png(4, 100)), native(&png(5, 100))
+            native(&png(1, 100)),
+            native(&png(1, 100)),
+            native(&png(2, 100)),
+            native(&png(3, 100)),
+            native(&png(4, 100)),
+            native(&png(5, 100))
         ]);
         store.project(&mut value, "p", SESSION).await;
         assert_eq!(value[0], value[1]);
         assert_eq!(value[5]["mediaUnavailable"], "record_image_limit");
-        let mut big = json!([native(&png(6, MAX_IMAGE)),native(&png(7, MAX_IMAGE)),native(&png(8, 9))]);
+        let mut big = json!([
+            native(&png(6, MAX_IMAGE)),
+            native(&png(7, MAX_IMAGE)),
+            native(&png(8, 9))
+        ]);
         store.project(&mut big, "p", SESSION).await;
         assert!(big[0].get("mediaId").is_some());
         assert!(big[1].get("mediaId").is_some());
@@ -697,10 +760,17 @@ mod tests {
     async fn traversal_limits_strip_unvisited_images() {
         let (_dir, store) = setup().await;
         let mut deep = native(&png(1, 9));
-        for _ in 0..MAX_DEPTH + 2 { deep = json!({"nested":deep}); }
+        for _ in 0..MAX_DEPTH + 2 {
+            deep = json!({"nested":deep});
+        }
         store.project(&mut deep, "p", SESSION).await;
         assert!(!deep.to_string().contains("data"));
-        let mut wide = Value::Array((0..MAX_NODES + 10).map(|_| json!(0)).chain(std::iter::once(native(&png(2, 9)))).collect());
+        let mut wide = Value::Array(
+            (0..MAX_NODES + 10)
+                .map(|_| json!(0))
+                .chain(std::iter::once(native(&png(2, 9))))
+                .collect(),
+        );
         store.project(&mut wide, "p", SESSION).await;
         assert_eq!(wide.as_array().unwrap().len(), MAX_NODES - 1);
         assert!(!wide.to_string().contains("data"));
@@ -742,7 +812,11 @@ mod tests {
             store.project(&mut invalid, project, session).await;
             assert_eq!(invalid["mediaUnavailable"], "media_quota");
         }
-        for invalid in ["../x", "12345678123442348234123456789abc", "ABCDEF12-1234-4234-8234-123456789ABC"] {
+        for invalid in [
+            "../x",
+            "12345678123442348234123456789abc",
+            "ABCDEF12-1234-4234-8234-123456789ABC",
+        ] {
             assert!(store.read(invalid).await.is_none());
         }
     }
@@ -763,14 +837,18 @@ mod tests {
         let mut denied = 0;
         for task in tasks {
             let value = task.await.unwrap();
-            if let Some(media_id) = value["mediaId"].as_str() { ids.push(media_id.to_owned()); }
-            else { assert_eq!(value["mediaUnavailable"], "media_quota"); denied += 1; }
+            if let Some(media_id) = value["mediaId"].as_str() {
+                ids.push(media_id.to_owned());
+            } else {
+                assert_eq!(value["mediaUnavailable"], "media_quota");
+                denied += 1;
+            }
         }
         assert_eq!(ids.len(), MAX_BYTES / MAX_IMAGE);
         assert_eq!(denied, 4);
         assert_eq!(store.inner.lock().await.bytes, MAX_BYTES);
         assert!(store.read(&ids[0]).await.is_some());
-        assert!(store.read(&ids[ids.len()-1]).await.is_some());
+        assert!(store.read(&ids[ids.len() - 1]).await.is_some());
     }
 
     #[tokio::test]
@@ -780,8 +858,12 @@ mod tests {
         for tag in 0..=MAX_FILES {
             let mut value = native(&png(tag as u8, 9));
             store.project(&mut value, "p", SESSION).await;
-            if tag == 0 { first = value.clone(); }
-            if tag == MAX_FILES { assert_eq!(value["mediaUnavailable"], "media_quota"); }
+            if tag == 0 {
+                first = value.clone();
+            }
+            if tag == MAX_FILES {
+                assert_eq!(value["mediaUnavailable"], "media_quota");
+            }
         }
         assert_eq!(store.inner.lock().await.entries.len(), MAX_FILES);
         // Existing payload remains deduplicable even when the file quota is full.
@@ -791,7 +873,9 @@ mod tests {
         let media_id = id(&first).to_owned();
         for _ in 1..MAX_OWNERS {
             let mut value = native(&png(0, 9));
-            store.project(&mut value, "p", &Uuid::new_v4().to_string()).await;
+            store
+                .project(&mut value, "p", &Uuid::new_v4().to_string())
+                .await;
             assert!(value.get("mediaId").is_some());
         }
         let mut extra = native(&png(0, 9));
@@ -829,7 +913,8 @@ mod tests {
             store.project(&mut value, "p", SESSION).await;
             assert_eq!(store.read(id(&value)).await, Some((mime.into(), bytes)));
         }
-        let mut mismatch = json!({"type":"image","data":STANDARD.encode(png(1, 9)),"mimeType":"image/jpeg"});
+        let mut mismatch =
+            json!({"type":"image","data":STANDARD.encode(png(1, 9)),"mimeType":"image/jpeg"});
         store.project(&mut mismatch, "p", SESSION).await;
         assert_eq!(mismatch["mediaUnavailable"], "invalid_image");
     }
@@ -861,9 +946,19 @@ mod tests {
         let (dir, store) = setup().await;
         let mut value = native(&png(1, 100));
         store.project(&mut value, "p", SESSION).await;
-        assert_eq!(fs::metadata(&store.root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&store.root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         for extension in ["bin", "json"] {
-            assert_eq!(fs::metadata(store.path(id(&value), extension)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(store.path(id(&value), extension))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
         }
         let binary = store.path(id(&value), "bin");
         fs::remove_file(&binary).unwrap();
