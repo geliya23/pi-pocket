@@ -70,4 +70,65 @@ class EventReducerTest {
         val state = EventReducer.reduce(Conversation(), parseObject("""{"type":"rpc","seq":1,"newField":{},"record":{"type":"future_event"}}"""))
         assertEquals(1L, state.seq); assertTrue(state.rows.isEmpty())
     }
+
+    @Test fun userStartAndEndReuseOneStableIdentity() {
+        var state = EventReducer.reduce(Conversation(), event(1, """{"type":"message_start","message":{"role":"user","content":"hello"}}"""))
+        state = EventReducer.reduce(state, event(2, """{"type":"message_end","message":{"role":"user","content":"hello"}}"""))
+        assertEquals(1, state.rows.size)
+        assertEquals("user-stream-1", state.rows.single().id)
+        assertEquals("hello", state.rows.single().text)
+    }
+
+    @Test fun assistantBlocksAreRebuiltByContentIndexAndFinalReplaced() {
+        var state = EventReducer.reduce(Conversation(), event(1, """{"type":"message_start","message":{"role":"assistant","content":[]}}"""))
+        state = EventReducer.reduce(state, event(2, """{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"old"}}"""))
+        state = EventReducer.reduce(state, event(3, """{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Hi"}}"""))
+        state = EventReducer.reduce(state, event(4, """{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"final"}}"""))
+        assertEquals(listOf(0, 1), state.rows.single().blocks.map { it.index })
+        assertEquals("Hi\nfinal", state.rows.single().text)
+        state = EventReducer.reduce(state, event(5, """{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"authoritative"}],"stopReason":"stop"}}"""))
+        assertEquals("authoritative", state.rows.single().text)
+        assertFalse(state.rows.single().running)
+    }
+
+    @Test fun toolLifecycleIsOneRowAndRetainsMetadataAndError() {
+        var state = EventReducer.reduce(Conversation(), event(1, """{"type":"tool_execution_start","toolCallId":"abc","toolName":"bash","args":{"command":"pwd"}}"""))
+        state = EventReducer.reduce(state, event(2, """{"type":"tool_execution_update","toolCallId":"abc","toolName":"bash","partialResult":{"content":[{"type":"text","text":"partial"}]}}"""))
+        state = EventReducer.reduce(state, event(3, """{"type":"tool_execution_end","toolCallId":"abc","toolName":"bash","result":{"content":[{"type":"text","text":"failed"}]},"isError":true,"durationMs":42}"""))
+        state = EventReducer.reduce(state, event(4, """{"type":"message_end","message":{"role":"toolResult","toolCallId":"abc","toolName":"bash","content":[{"type":"text","text":"failed"}],"isError":true}}"""))
+        assertEquals(1, state.rows.size)
+        val row = state.rows.single()
+        assertEquals("tool-abc", row.id)
+        assertEquals("failed", row.text)
+        assertFalse(row.running); assertTrue(row.isError); assertEquals(42L, row.durationMs)
+        assertEquals("pwd", row.args?.get("command")?.jsonPrimitive?.content)
+    }
+
+    @Test fun safeProviderErrorDoesNotLeakRawProviderMessage() {
+        val event = event(1, """{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"secret token sk-live-123 from provider"}}""")
+        val row = EventReducer.reduce(Conversation(), event).rows.single()
+        assertEquals("提供商暂时无法完成回复，请稍后重试。", row.text)
+        assertEquals(row.text, row.errorMessage)
+        assertFalse(row.text.contains("sk-live"))
+    }
+
+    @Test fun historyRetainsSanitizedEmptyContentError() {
+        val rows = EventReducer.history(wireJson.parseToJsonElement("""[{"type":"message","id":"failure","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"secret provider text"}}]""").jsonArray)
+        assertEquals(1, rows.size)
+        assertEquals("提供商暂时无法完成回复，请稍后重试。", rows.single().text)
+        assertFalse(rows.single().text.contains("secret"))
+    }
+
+    @Test fun queueCompactionAndRetryExposeSafeStatus() {
+        var state = EventReducer.reduce(Conversation(), parseObject("""{"type":"rpc","seq":1,"settled":false,"record":{"type":"queue_update","steering":[{}],"followUp":[{},{}]}}"""))
+        assertTrue(state.busy); assertEquals(1, state.queueSteering); assertEquals(2, state.queueFollowUp)
+        state = EventReducer.reduce(state, parseObject("""{"type":"compaction_start","seq":2,"reason":"threshold"}"""))
+        assertTrue(state.compacting); assertEquals("正在整理上下文…", state.status)
+        state = EventReducer.reduce(state, parseObject("""{"type":"auto_retry_start","seq":3,"attempt":1,"maxAttempts":3}"""))
+        assertTrue(state.retrying); assertTrue(state.status!!.contains("重试"))
+        state = EventReducer.reduce(state, parseObject("""{"type":"auto_retry_end","seq":4,"attempt":2,"success":false,"finalError":"raw provider secret"}"""))
+        assertFalse(state.retrying); assertEquals("重试失败，请稍后再试。", state.status)
+        val authoritative = EventReducer.reduce(state.copy(busy = true), parseObject("""{"type":"rpc","seq":5,"settled":true,"record":{"type":"queue_update","steering":[],"followUp":[]}}"""))
+        assertFalse("Outer bridge settled must also apply on queue early return", authoritative.busy)
+    }
 }

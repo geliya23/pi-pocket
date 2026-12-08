@@ -159,14 +159,18 @@ async fn sessions(
     let active = app.manager.active.lock().await.clone();
     let active = active
         .as_ref()
-        .filter(|a| !a.exited.load(Ordering::SeqCst))
-        .map(|a| a.id.as_str());
+        .filter(|a| a.project == project && !a.exited.load(Ordering::SeqCst))
+        .map(|a| storage::ActiveSession {
+            id: a.id.clone(),
+            project: a.project.clone(),
+            updated: a.opened_at.clone(),
+        });
     storage::paged_sessions(
         &app.config,
         &project,
         page.before.as_deref(),
         page.limit.unwrap_or(50).clamp(1, 100),
-        active,
+        active.as_ref(),
     )
     .await
     .map(Json)

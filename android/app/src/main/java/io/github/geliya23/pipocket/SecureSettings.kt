@@ -10,6 +10,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.json.*
 
  data class ConnectionConfig(val host: String = "https://pi-pocket.finchina.qzz.io", val token: String = "", val adminToken: String = "")
 class SecureSettings(context: Context) {
@@ -21,27 +22,65 @@ class SecureSettings(context: Context) {
             init(KeyGenParameterSpec.Builder("pi-pocket-connection", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    fun load(): ConnectionConfig {
-        val encrypted = prefs.getString("encrypted", null) ?: return ConnectionConfig()
+    fun load(): ConnectionConfig = loadBundle().config
+
+    /** Loads the encrypted connection and session envelope. Older installs contain only connection keys. */
+    fun loadBundle(): LoadedSettings {
+        val encrypted = prefs.getString("encrypted", null) ?: return LoadedSettings(ConnectionConfig())
         val parts = encrypted.split(':')
         require(parts.size == 2) { "保存的连接配置损坏，请重新输入" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
         val json = parseObject(String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8))
-        return normalize(ConnectionConfig(json.text("host"), json.text("token"), json.text("adminToken")))
+        val config = normalize(ConnectionConfig(json.text("host"), json.text("token"), json.text("adminToken")))
+        val session = PersistedSession(
+            projectId = json.text("projectId"),
+            sessionId = json.text("sessionId"),
+            draftText = json.text("draftText").take(256 * 1024),
+            draftType = json.text("draftType").ifBlank { "prompt" },
+            draftAttachments = json.array("draftAttachments").mapNotNull { item ->
+                (item as? JsonObject)?.let { PendingImage(it.text("id"), it.long("size")) }
+                    ?.takeIf { it.id.isNotBlank() && it.size >= 0 }
+            }.take(4),
+            outbox = json.obj("outbox").takeIf { it.isNotEmpty() }?.let { value ->
+                OutboxEntry.from(PersistedOutbox(
+                    id = value.text("id"), type = value.text("type"), text = value.text("text"),
+                    attachmentIds = value.array("attachmentIds").mapNotNull { it.jsonPrimitive.contentOrNull }.take(4),
+                    attachmentSizes = value.array("attachmentSizes").mapNotNull { it.jsonPrimitive.longOrNull }.take(4),
+                    status = value.text("status"), reason = value.text("reason")
+                ))?.persisted()
+            }
+        )
+        return LoadedSettings(config, session)
     }
-    fun save(config: ConnectionConfig) {
+
+    fun save(config: ConnectionConfig) = save(config, PersistedSession())
+
+    /** Rewrites the whole envelope under the same Keystore key; tokens and drafts share encrypted storage. */
+    fun save(config: ConnectionConfig, session: PersistedSession) {
         val normalized = normalize(config)
         validateConfig(normalized)
         val json = kotlinx.serialization.json.buildJsonObject {
-            put("host", kotlinx.serialization.json.JsonPrimitive(normalized.host.trimEnd('/')))
-            put("token", kotlinx.serialization.json.JsonPrimitive(normalized.token))
-            put("adminToken", kotlinx.serialization.json.JsonPrimitive(normalized.adminToken))
+            put("host", normalized.host.trimEnd('/'))
+            put("token", normalized.token)
+            put("adminToken", normalized.adminToken)
+            put("projectId", session.projectId)
+            put("sessionId", session.sessionId)
+            put("draftText", session.draftText.take(256 * 1024))
+            put("draftType", session.draftType)
+            put("draftAttachments", JsonArray(session.draftAttachments.take(4).map { image -> buildJsonObject { put("id", image.id); put("size", image.size) } }))
+            session.outbox?.let { outbox -> put("outbox", buildJsonObject {
+                put("id", outbox.id); put("type", outbox.type); put("text", outbox.text)
+                put("attachmentIds", JsonArray(outbox.attachmentIds.take(4).map(::JsonPrimitive)))
+                put("attachmentSizes", JsonArray(outbox.attachmentSizes.take(4).map(::JsonPrimitive)))
+                put("status", outbox.status); put("reason", outbox.reason.take(240))
+            }) }
         }.toString().toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val ciphertext = cipher.doFinal(json)
         check(prefs.edit().clear().putString("encrypted", Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ciphertext, Base64.NO_WRAP)).commit()) { "无法保存连接配置" }
     }
+
     fun clear() { prefs.edit().clear().apply() }
     companion object {
         fun normalize(config: ConnectionConfig): ConnectionConfig = config.copy(

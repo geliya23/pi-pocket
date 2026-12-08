@@ -32,6 +32,7 @@ struct Replay {
 pub struct Active {
     pub id: String,
     pub project: String,
+    pub opened_at: String,
     pub seq: AtomicU64,
     pub settled: AtomicBool,
     observed_settled: AtomicBool,
@@ -206,6 +207,7 @@ impl Manager {
         let active = Arc::new(Active {
             id,
             project: project.into(),
+            opened_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             seq: AtomicU64::new(initial_sequence),
             settled: AtomicBool::new(false),
             observed_settled: AtomicBool::new(false),
@@ -563,7 +565,7 @@ async fn write_loop(
         .await;
         if result.is_err() {
             active.pending_work.lock().await.remove(&item.id);
-            active.emit(json!({"type":"rpc","record":{"type":"response","command":item.record["type"],"id":item.id,"success":false,"error":"bridge could not write command; acceptance is uncertain"}})).await;
+            active.emit(json!({"type":"rpc","record":{"type":"response","command":item.record["type"],"id":item.id,"success":false,"uncertain":true,"error":"bridge could not write command; acceptance is uncertain"}})).await;
             // A get_state response resolves uncertain lifecycle state, not a retry of client work.
             let probe =
                 json!({"type":"get_state","id":format!("bridge-state-{}",uuid::Uuid::new_v4())});
@@ -694,6 +696,7 @@ mod tests {
         let active = Arc::new(Active {
             id: "session".into(),
             project: "test".into(),
+            opened_at: "2026-01-01T00:00:00.000Z".into(),
             seq: AtomicU64::new(0),
             settled: AtomicBool::new(true),
             observed_settled: AtomicBool::new(true),

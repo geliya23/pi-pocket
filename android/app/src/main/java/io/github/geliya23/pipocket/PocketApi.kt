@@ -99,8 +99,8 @@ class PocketApi {
         if (socket === webSocket) { socket = null; callback(reason) }
     }
 
-    fun send(record: JsonObject, attachments: List<String> = emptyList()): String {
-        val id = java.util.UUID.randomUUID().toString()
+    fun send(record: JsonObject, attachments: List<String> = emptyList(), id: String = java.util.UUID.randomUUID().toString()): String {
+        require(id.isNotBlank() && id.length <= 128) { "无效的命令编号" }
         val command = buildJsonObject { put("type", "rpc"); put("id", id); put("record", record); if (attachments.isNotEmpty()) put("attachmentIds", JsonArray(attachments.map(::JsonPrimitive))) }
         val ws = socket ?: throw IOException("会话尚未连接，消息未发送")
         require(ws.queueSize() < 256 * 1024) { "连接拥塞，请等待发送队列清空" }

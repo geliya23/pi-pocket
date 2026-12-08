@@ -42,6 +42,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --all-targets
+          python3 -m unittest discover -s tests -p 'test_sessions_static.py' -v
       - name: Build portable Linux binary
         if: success() || failure()
         working-directory: server

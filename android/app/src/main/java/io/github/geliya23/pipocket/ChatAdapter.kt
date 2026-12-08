@@ -21,7 +21,8 @@ class ChatAdapter : ListAdapter<ChatRow, ChatAdapter.Holder>(object : DiffUtil.I
     override fun areContentsTheSame(a: ChatRow, b: ChatRow) = a == b
 }) {
     private val expanded = linkedSetOf<String>()
-    class Holder(val root: LinearLayout, val card: LinearLayout, val label: TextView, val text: TextView) : RecyclerView.ViewHolder(root)
+    private val thinkingExpanded = linkedSetOf<String>()
+    class Holder(val root: LinearLayout, val card: LinearLayout, val label: TextView, val text: TextView, val thinking: TextView) : RecyclerView.ViewHolder(root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val context = parent.context
@@ -46,10 +47,14 @@ class ChatAdapter : ListAdapter<ChatRow, ChatAdapter.Holder>(object : DiffUtil.I
             setTextIsSelectable(true)
             setPadding(0, dp(5), 0, 0)
         }
+        val thinking = TextView(context).apply {
+            textSize = 13f; setPadding(0, dp(8), 0, dp(4)); minHeight = dp(48)
+        }
         card.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(thinking, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         card.addView(text, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(card)
-        return Holder(root, card, label, text)
+        return Holder(root, card, label, text, thinking)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -73,13 +78,33 @@ class ChatAdapter : ListAdapter<ChatRow, ChatAdapter.Holder>(object : DiffUtil.I
         holder.label.setTextColor(color(if (isUser) R.color.pocket_primary else R.color.pocket_muted))
         holder.text.setTextColor(color(R.color.pocket_text))
         holder.label.text = when {
-            row.tool -> "${if (row.running) "◌" else "✓"} ${row.role}  ·  ${context.getString(if (row.running) R.string.chat_tool_running else R.string.chat_tool_complete)}  ·  ${context.getString(if (isExpanded) R.string.chat_tool_fold else R.string.chat_tool_expand)}"
+            row.tool -> "${when { row.running -> "◌"; row.isError -> "✕"; else -> "✓" }} ${row.role} · ${when { row.running -> "执行中"; row.isError -> "执行失败"; else -> "执行完成" }}${row.durationMs?.let { " · ${it}ms" }.orEmpty()} · ${if (isExpanded) "收起" else "展开"}"
             isUser -> context.getString(R.string.chat_role_user)
             row.role == "assistant" -> context.getString(R.string.chat_role_assistant)
             row.role == "system" -> context.getString(R.string.chat_role_system)
             else -> row.role
         }
-        holder.text.text = Markdown.render(row.text)
+        holder.label.setTextColor(color(if (row.isError || row.errorMessage != null) R.color.pocket_error else if (isUser) R.color.pocket_primary else R.color.pocket_muted))
+        val thought = row.blocks.filter { it.type == "thinking" }.joinToString("\n") { it.text }
+        val visibleText = if (row.blocks.isNotEmpty() && !row.tool) row.blocks.filter { it.type != "thinking" }.joinToString("\n") {
+            when (it.type) { "image" -> "【图片】"; "toolCall" -> "【工具调用】${it.text}"; else -> it.text }
+        } else row.text
+        val content = buildString {
+            if (row.tool && row.args != null) append("参数\n${row.args}\n\n")
+            append(visibleText)
+            if (row.errorMessage != null && !visibleText.contains(row.errorMessage)) append("\n\n${row.errorMessage}")
+        }
+        holder.text.text = Markdown.render(content)
+        holder.thinking.visibility = if (thought.isNotBlank()) View.VISIBLE else View.GONE
+        holder.thinking.setTextColor(color(R.color.pocket_muted))
+        val thoughtOpen = row.id in thinkingExpanded
+        holder.thinking.text = if (thoughtOpen) "思考过程 · 点此收起\n$thought" else "思考过程 · 点此展开"
+        holder.thinking.setOnClickListener {
+            if (!thinkingExpanded.add(row.id)) thinkingExpanded.remove(row.id)
+            while (thinkingExpanded.size > EventReducer.MAX_ROWS) thinkingExpanded.remove(thinkingExpanded.first())
+            val index = currentList.indexOfFirst { it.id == row.id }
+            if (index >= 0) notifyItemChanged(index)
+        }
         holder.text.visibility = if (row.tool && !isExpanded) View.GONE else View.VISIBLE
         holder.card.minimumHeight = if (row.tool) dp(48) else 0
         holder.card.contentDescription = if (row.tool && !isExpanded) "${row.role}，${context.getString(R.string.chat_tool_collapsed)}" else null

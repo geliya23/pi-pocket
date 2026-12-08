@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -45,11 +46,27 @@ class MainActivity : AppCompatActivity() {
         binding.messages.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.messages.adapter = adapter
         binding.sendMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("普通消息", "调整任务", "后续消息"))
+        binding.prompt.setText(vm.state.value.draftText)
+        binding.sendMode.setSelection(listOf("prompt", "steer", "follow_up").indexOf(vm.state.value.draftType).coerceAtLeast(0))
+        binding.prompt.doAfterTextChanged { vm.updateDraft(it?.toString().orEmpty()) }
+        binding.sendMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                vm.updateDraft(binding.prompt.text.toString(), listOf("prompt", "steer", "follow_up")[position])
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         binding.send.setOnClickListener {
             val type = listOf("prompt", "steer", "follow_up")[binding.sendMode.selectedItemPosition]
-            if (vm.send(binding.prompt.text.toString(), type)) binding.prompt.text.clear()
+            vm.send(binding.prompt.text.toString(), type)
         }
-        binding.stop.setOnClickListener { vm.rpc("abort") }
+        binding.stop.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("停止任务").setMessage("停止当前任务不会自动取消后续排队消息。请选择处理方式。")
+                .setPositiveButton("停止当前") { _, _ -> vm.stop(false) }
+                .setNeutralButton("停止并清空队列") { _, _ -> vm.stop(true) }
+                .setNegativeButton("返回", null).show()
+        }
+        binding.sessionActions.setOnClickListener { if (vm.state.value.sessionId.isBlank()) projects() else sessionActions() }
+        binding.outbox.setOnClickListener { outboxDetails() }
         binding.attach.setOnClickListener { picker.launch("image/*") }
         binding.attachments.setOnClickListener {
             AlertDialog.Builder(this).setTitle("已添加的图片").setMessage("移除下一条消息中的全部图片？")
@@ -74,9 +91,26 @@ class MainActivity : AppCompatActivity() {
                     val manager = binding.messages.layoutManager as LinearLayoutManager
                     val atBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 3
                     adapter.submitList(state.conversation.rows) { if (atBottom && adapter.itemCount > 0) binding.messages.scrollToPosition(adapter.itemCount - 1) }
-                    binding.send.isEnabled = state.connected && !state.uploading
+                    val locked = state.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)
+                    if (binding.prompt.text.toString() != state.draftText) {
+                        binding.prompt.setText(state.draftText)
+                        binding.prompt.setSelection(binding.prompt.length())
+                    }
+                    val selectedMode = listOf("prompt", "steer", "follow_up").indexOf(state.draftType).coerceAtLeast(0)
+                    if (binding.sendMode.selectedItemPosition != selectedMode) binding.sendMode.setSelection(selectedMode)
+                    binding.prompt.isEnabled = !locked
+                    binding.sendMode.isEnabled = !locked
+                    binding.send.isEnabled = state.connected && !state.conversation.exited && !state.uploading && !locked
+                    binding.send.text = if (state.conversation.busy && selectedMode == 0) "补充指令" else "发送"
                     binding.stop.visibility = if (state.connected && state.conversation.busy) View.VISIBLE else View.GONE
-                    binding.attach.isEnabled = state.connected && !state.uploading
+                    binding.attach.isEnabled = state.connected && !state.conversation.exited && !state.uploading && !locked
+                    binding.outbox.visibility = if (state.outbox != null) View.VISIBLE else View.GONE
+                    binding.outbox.text = when (state.outbox?.status) {
+                        OutboxStatus.SENDING -> "正在等待 Pi 回执 · 草稿已保留"
+                        OutboxStatus.REJECTED -> "Pi 未接受 · 可编辑重试 / 查看原因"
+                        OutboxStatus.UNCERTAIN -> "接收状态不确定 · 核对记录后恢复草稿"
+                        else -> "查看发送回执"
+                    }
                     binding.history.visibility = if (state.historyCursor != null) View.VISIBLE else View.GONE
                     binding.attachments.visibility = if (state.uploading || state.attachments.isNotEmpty()) View.VISIBLE else View.GONE
                     binding.attachments.text = if (state.uploading) "正在处理并上传图片…" else "已添加 ${state.attachments.size} 张图片 · ${(state.attachments.sumOf { it.size } + 1023) / 1024} KB / 4 MB · 点此移除"
@@ -110,6 +144,13 @@ class MainActivity : AppCompatActivity() {
                         state.serverReachable && state.sessionId.isBlank() -> "服务器已连通 · 请选择工作空间与会话，不是连接失败"
                         else -> state.diagnostic.ifBlank { "尚未开始对话 · 点「检测」查看连接步骤与原因" }
                     }
+                    val task = buildList {
+                        state.conversation.status?.takeIf { it.isNotBlank() }?.let(::add)
+                        if (state.conversation.queueSteering + state.conversation.queueFollowUp > 0)
+                            add("排队：调整 ${state.conversation.queueSteering} 条 · 后续 ${state.conversation.queueFollowUp} 条")
+                    }.distinct().joinToString("\n")
+                    binding.taskState.text = task
+                    binding.taskState.visibility = if (task.isBlank()) View.GONE else View.VISIBLE
                     binding.connectionDetail.maxLines = if (state.connected) 2 else 4
                 }
             }
@@ -249,9 +290,25 @@ class MainActivity : AppCompatActivity() {
             vm.rpc("set_model", buildJsonObject { put("provider", model.text("provider")); put("modelId", model.text("id")) }); vm.rpc("get_state")
         }.setNegativeButton("取消", null).show()
     }
+    private fun outboxDetails() {
+        val entry = vm.state.value.outbox ?: return
+        val message = when (entry.status) {
+            OutboxStatus.SENDING -> "仅已写入本地连接队列，正在等待 Pi 接受或拒绝；原消息仍保留。"
+            OutboxStatus.REJECTED -> "Pi 明确未接受这条消息，可编辑原消息后再发送。\n${entry.reason}"
+            OutboxStatus.UNCERTAIN -> "没有得到明确回执，可能是传输异常或连接中断。请先同步记录确认是否执行；不要盲目重复发送。"
+            else -> "Pi 已接受这条消息。"
+        }
+        val builder = AlertDialog.Builder(this).setTitle("发送回执").setMessage(message)
+            .setNegativeButton("关闭", null)
+        if (entry.status == OutboxStatus.UNCERTAIN) {
+            builder.setNeutralButton("同步记录") { _, _ -> vm.refreshHistory() }
+            builder.setPositiveButton("我已核对，恢复草稿") { _, _ -> vm.acknowledgeUncertain(); vm.restoreOutboxDraft() }
+        } else if (entry.status == OutboxStatus.REJECTED) builder.setPositiveButton("恢复草稿") { _, _ -> vm.restoreOutboxDraft() }
+        builder.show()
+    }
     private fun sessionActions() {
         if (vm.state.value.sessionId.isBlank()) return
-        AlertDialog.Builder(this).setTitle("对话管理").setItems(arrayOf("重命名对话", "思考深度", "压缩上下文", "清空排队消息", "同步记录并重连", "查看用量统计", "确认未回执指令")) { _, i ->
+        AlertDialog.Builder(this).setTitle("对话管理").setItems(arrayOf("重命名对话", "思考深度", "压缩上下文", "清空排队消息", "同步记录并重连", "查看用量统计", "确认未回执指令", "重新打开此会话")) { _, i ->
             when (i) {
                 0 -> { val content = column(); val field = EditText(this).apply { hint = "给这段对话起个名字" }; content.addView(field)
                     AlertDialog.Builder(this).setTitle("重命名对话").setView(content).setPositiveButton("保存") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("取消", null).show() }
@@ -265,6 +322,7 @@ class MainActivity : AppCompatActivity() {
                 5 -> { vm.rpc("get_session_stats"); toast("正在请求用量统计，结果将显示在状态中。") }
                 6 -> AlertDialog.Builder(this).setTitle("确认未回执指令").setMessage("请先检查同步后的记录，确认哪些指令已经执行。清除 ${vm.state.value.pendingCount} 条本地未确认标记？此操作不会重发指令或取消任务。")
                     .setPositiveButton("已检查，清除标记") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("保留标记", null).show()
+                7 -> vm.reopenSession()
             }
         }.show()
     }
