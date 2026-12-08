@@ -128,6 +128,11 @@ class VisualAcceptanceTest {
             waitFor(By.text("把你的 Pi，装进口袋"))
             scenario?.onActivity { activity ->
                 assertTrue("Large-font resources must really be active", activity.resources.configuration.fontScale >= 1.29f)
+                val mode = activity.findViewById<android.widget.Spinner>(R.id.sendMode).selectedView as android.widget.TextView
+                assertTrue("Selected send mode must fit horizontally, not merely have nonzero bounds",
+                    mode.paint.measureText(mode.text.toString()) <= mode.width - mode.compoundPaddingLeft - mode.compoundPaddingRight + 1)
+                assertTrue("Selected send mode must grow for the scaled line height",
+                    mode.height >= mode.lineHeight + mode.compoundPaddingTop + mode.compoundPaddingBottom)
             }
             shot("07-native-large-text.png")
             device.findObject(By.res(targetContext.packageName, "prompt")).click()
