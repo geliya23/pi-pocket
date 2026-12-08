@@ -108,17 +108,8 @@ class PocketApi {
         return id
     }
     /** Dedicated non-RPC channel. A successful send only queues bytes; it is never retried. */
-    fun sendExtensionUiResponse(requestId: String, response: JsonObject, id: String): String {
-        require(requestId.isNotBlank() && requestId.length <= 128)
-        require(java.util.UUID.fromString(id).toString() == id)
-        val ws = socket ?: throw IOException("扩展回复连接不可用")
-        require(ws.queueSize() < 256 * 1024)
-        val envelope = buildJsonObject {
-            put("type", "extension_ui_response"); put("id", id); put("requestId", requestId); put("response", response)
-        }
-        check(ws.send(envelope.toString())) { "扩展回复传输不确定" }
-        return id
-    }
+    fun sendExtensionUiResponse(requestId: String, response: JsonObject, id: String): String =
+        queueExtensionUiResponse(socket, requestId, response, id)
     fun disconnect() { val previous = socket; socket = null; previous?.close(1000, "Leaving foreground") }
     fun close() { disconnect(); client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
     companion object {
@@ -134,6 +125,23 @@ class PocketApi {
         }
         fun query(path: String, vararg args: String): String = path.toHttpPathQuery(*args)
     }
+}
+
+/** Proven local refusal before WebSocket.send; safe for an explicit manual retry, never automatic. */
+internal class ExtensionUiNotQueued : IOException("扩展回复未发送，可手动重试")
+
+/** Shared production/test seam. Only the two pre-send checks may produce NotQueued. */
+internal fun queueExtensionUiResponse(socket: WebSocket?, requestId: String, response: JsonObject, id: String): String {
+    require(requestId.isNotBlank() && requestId.length <= 128)
+    require(java.util.UUID.fromString(id).toString() == id)
+    val ws = socket ?: throw ExtensionUiNotQueued()
+    if (ws.queueSize() >= 256 * 1024) throw ExtensionUiNotQueued()
+    val envelope = buildJsonObject {
+        put("type", "extension_ui_response"); put("id", id); put("requestId", requestId); put("response", response)
+    }
+    // A false return or exception once send was invoked is deliberately NOT NotQueued.
+    check(ws.send(envelope.toString())) { "扩展回复传输不确定" }
+    return id
 }
 
 data class ConnectionProbe(val info: JsonObject, val projectCount: Int)

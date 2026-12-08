@@ -449,13 +449,14 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             "extension_ui_ack", "extension_ui_rejected" -> {
                 val requestId = event.text("requestId")
                 val delivery = before.deliveries[requestId] ?: return
-                if (event.text("id") != delivery.transportId || requestId in before.resolved) return
+                if (event.text("id") != delivery.transportId) return
+                if (event.text("type") == "extension_ui_rejected" && requestId in before.resolved) return
                 if (event.text("type") == "extension_ui_ack" && event.text("status") != "accepted") return
                 val accepted = event.text("type") == "extension_ui_ack"
                 change { it.copy(extensionUi = it.extensionUi.copy(deliveries = it.extensionUi.deliveries +
                     (requestId to delivery.copy(status = if (accepted) ExtensionUiDeliveryStatus.ACCEPTED else ExtensionUiDeliveryStatus.REJECTED)),
                     notice = if (accepted) "桥接已接收扩展回复；不代表 Pi 回调已完成，等待请求结束事件。"
-                        else "扩展回复被拒绝；未自动重发。请等待待办快照或在服务器端检查。")) }
+                        else "扩展回复未接受，等待待办快照确认是否可重试；不会自动重发。")) }
             }
             "extension_ui_resolved" -> if (event.long("seq") > state.value.conversation.seq)
                 change { it.copy(extensionUi = ExtensionUiReducer.resolved(it.extensionUi, event),
@@ -468,14 +469,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 val nextUi = ExtensionUiReducer.request(previousUi, request, now)
                 if (nextUi == previousUi) return
                 change { it.copy(extensionUi = nextUi) }
-                if (request.method == "set_editor_text" && state.value.extensionUi.suggestion != null) {
-                    val value = state.value
-                    if (value.draftText.isEmpty() && value.attachments.isEmpty() && value.outbox?.status !in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) {
-                        change { it.copy(draftText = it.extensionUi.suggestion.orEmpty(), extensionUi = it.extensionUi.copy(suggestion = null,
-                            notice = "扩展建议已填入空草稿；不会自动发送，请检查后手动发送。")) }
-                        persist()
-                    }
-                }
+                // Even an empty composer belongs to the user: extension text stays a suggestion
+                // until applyExtensionSuggestion() is explicitly confirmed in the native dialog.
             }
         }
     }
@@ -503,6 +498,11 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         return try {
             api.sendExtensionUiResponse(requestId, response, transportId)
             true
+        } catch (_: ExtensionUiNotQueued) {
+            // Proven local refusal: leave the request available only for a manual retry.
+            change { it.copy(extensionUi = it.extensionUi.copy(deliveries = it.extensionUi.deliveries - requestId,
+                notice = "扩展回复未发送，可手动重试；不会自动重答。")) }
+            false
         } catch (_: Exception) {
             change { it.copy(extensionUi = it.extensionUi.copy(deliveries = it.extensionUi.deliveries +
                 (requestId to ExtensionUiDelivery(transportId, ExtensionUiDeliveryStatus.UNCERTAIN)),

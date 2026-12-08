@@ -454,8 +454,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (response != null) {
                     vm.respondExtensionUi(request.id, response)
-                    // A failed send may have delivered bytes; never leave an enabled retry button.
-                    dialog.dismiss()
+                    // A queued/uncertain attempt must not offer another send. A proven local
+                    // refusal keeps this dialog open for an explicit manual retry only.
+                    if (request.id in vm.state.value.extensionUi.deliveries) dialog.dismiss()
+                    else if (request.id in vm.state.value.extensionUi.pending)
+                        toast("扩展回复未发送，可手动重试；不会自动重答。")
                 }
             }
         }

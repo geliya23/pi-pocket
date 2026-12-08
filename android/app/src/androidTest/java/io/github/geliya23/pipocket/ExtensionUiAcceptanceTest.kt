@@ -95,6 +95,28 @@ class ExtensionUiAcceptanceTest {
             dialogButton(true)
             answer("confirm-yes", buildJsonObject { put("confirmed", true) })
 
+            // Server queue rejection is proven non-acceptance, not a lost ACK. Only a
+            // fresh still-pending snapshot unlocks another explicit user confirmation.
+            fixture.rejectNextAnswer = true
+            showRequest("queue-rejected", "confirm", "P2 fixture 队列暂满重答")
+            dialogButton(true)
+            val rejected = fixture.answers.poll(8, TimeUnit.SECONDS)
+            assertNotNull("First explicit answer reached the rejecting server", rejected)
+            assertEquals("queue-rejected", rejected!!.text("requestId"))
+            assertEquals(buildJsonObject { put("confirmed", true) }, rejected.obj("response"))
+            stateUntil("fresh pending snapshot unlocks only the rejected answer") {
+                it.extensionUi.snapshotReady && it.extensionUi.pending.containsKey("queue-rejected") &&
+                    !it.extensionUi.deliveries.containsKey("queue-rejected") &&
+                    !it.extensionUi.resolved.containsKey("queue-rejected")
+            }
+            waitText("P2 fixture 队列暂满重答")
+            assertNull("Rejection and fresh snapshot must not automatically re-answer", fixture.answers.poll(500, TimeUnit.MILLISECONDS))
+            assertNull("Rejected extension answer must not submit work", fixture.work.poll(300, TimeUnit.MILLISECONDS))
+            dialogButton(true)
+            answer("queue-rejected", buildJsonObject { put("confirmed", true) })
+            assertNotEquals("Explicit retry needs a new transport identity", rejected.text("id"),
+                vm.state.value.extensionUi.deliveries["queue-rejected"]?.transportId)
+
             showRequest("confirm-cancel", "confirm", "P2 fixture 取消")
             dialogButton(false)
             answer("confirm-cancel", buildJsonObject { put("cancelled", true) })
@@ -116,6 +138,15 @@ class ExtensionUiAcceptanceTest {
             dialogButton(true)
             answer("editor-one", buildJsonObject { put("value", "fixture 编辑后\n第二行") })
 
+            // Even an empty editor gets an explicit suggestion; it is never auto-filled/sent.
+            fixture.oneWay("set_editor_text", buildJsonObject { put("text", "空草稿也不能自动填入") })
+            stateUntil("empty draft receives suggestion without auto-apply") {
+                it.extensionUi.suggestion == "空草稿也不能自动填入" && it.draftText.isEmpty()
+            }
+            assertTrue("Empty-draft suggestion still requires explicit user action", device.wait(Until.hasObject(By.res(context.packageName, "extensionSuggestion")), 8_000))
+            assertEquals("Empty draft remains empty", "", vm.state.value.draftText)
+            assertNull("Suggestion must never auto-send a prompt", fixture.work.poll(300, TimeUnit.MILLISECONDS))
+
             // One-way requests are presentation only; editor suggestions may not destroy a local draft.
             launched.onActivity { vm.updateDraft("本地草稿必须保留") }
             fixture.oneWay("notify", buildJsonObject { put("message", "P2 fixture 通知"); put("notifyType", "warning") })
@@ -124,7 +155,7 @@ class ExtensionUiAcceptanceTest {
             fixture.oneWay("setTitle", buildJsonObject { put("title", "P2 fixture 标题") })
             fixture.oneWay("set_editor_text", buildJsonObject { put("text", "扩展建议不可自动覆盖") })
             stateUntil("all one-way presentation methods consumed") {
-                it.extensionUi.suggestion != null &&
+                it.extensionUi.suggestion == "扩展建议不可自动覆盖" &&
                     it.extensionUi.notifications.contains("P2 fixture 通知") &&
                     it.extensionUi.statuses["fixture-status"] == "P2 fixture 状态" &&
                     it.extensionUi.widgets["fixture-widget"] == listOf("P2 fixture 文本部件") &&
@@ -189,13 +220,23 @@ class ExtensionUiAcceptanceTest {
     private class ExtensionFixture : Dispatcher() {
         private val session = "22222222-2222-4222-8222-222222222222"
         private val seq = AtomicLong()
+        private val oneWayIds = AtomicLong()
         private val resolved = linkedSetOf<String>()
         private val pending = linkedMapOf<String, JsonObject>()
         val answers = LinkedBlockingQueue<JsonObject>()
         val work = LinkedBlockingQueue<JsonObject>()
         val opens = LinkedBlockingQueue<WebSocket>()
         @Volatile var dropNextAnswerAck = false
+        @Volatile var rejectNextAnswer = false
         @Volatile private var active: WebSocket? = null
+        private fun pendingSnapshot(webSocket: WebSocket) {
+            val snapshot = synchronized(this) { buildJsonObject {
+                put("type", "extension_ui_pending"); put("sessionId", session)
+                put("items", JsonArray(pending.values.toList()))
+                put("resolved", JsonArray(resolved.map { id -> buildJsonObject { put("requestId", id); put("status", "answered") } }))
+            } }
+            check(webSocket.send(snapshot.toString()))
+        }
         @Synchronized private fun rpc(record: JsonObject) {
             check(requireNotNull(active).send(buildJsonObject {
                 put("type", "rpc"); put("sessionId", session); put("seq", seq.incrementAndGet()); put("settled", true); put("record", record)
@@ -210,7 +251,7 @@ class ExtensionUiAcceptanceTest {
             rpc(value)
         }
         fun oneWay(method: String, fields: JsonObject) = rpc(buildJsonObject {
-            put("type", "extension_ui_request"); put("id", "oneway-$method"); put("method", method)
+            put("type", "extension_ui_request"); put("id", "oneway-$method-${oneWayIds.incrementAndGet()}"); put("method", method)
             fields.forEach { (key, item) -> put(key, item) }
         })
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -225,12 +266,7 @@ class ExtensionUiAcceptanceTest {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         active = webSocket
                         webSocket.send("""{"type":"hello","protocolVersion":1,"sessionId":"$session","seq":${seq.get()}}""")
-                        val snapshot = synchronized(this@ExtensionFixture) { buildJsonObject {
-                            put("type", "extension_ui_pending"); put("sessionId", session)
-                            put("items", JsonArray(pending.values.toList()))
-                            put("resolved", JsonArray(resolved.map { id -> buildJsonObject { put("requestId", id); put("status", "answered") } }))
-                        } }
-                        webSocket.send(snapshot.toString())
+                        pendingSnapshot(webSocket)
                         opens.offer(webSocket)
                     }
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
@@ -239,6 +275,16 @@ class ExtensionUiAcceptanceTest {
                         if (root.text("type") == "extension_ui_response") {
                             answers.offer(root)
                             val requestId = root.text("requestId")
+                            if (rejectNextAnswer) {
+                                rejectNextAnswer = false
+                                // A full server queue did not consume pending or create a tombstone.
+                                check(webSocket.send(buildJsonObject {
+                                    put("type", "extension_ui_rejected"); put("sessionId", session)
+                                    put("id", root.text("id")); put("requestId", requestId); put("status", "rejected")
+                                }.toString()))
+                                pendingSnapshot(webSocket)
+                                return
+                            }
                             synchronized(this@ExtensionFixture) { pending.remove(requestId); resolved += requestId }
                             if (dropNextAnswerAck) {
                                 dropNextAnswerAck = false

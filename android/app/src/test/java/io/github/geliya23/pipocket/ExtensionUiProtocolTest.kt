@@ -230,6 +230,48 @@ class ExtensionUiProtocolTest {
         assertEquals(200, ExtensionUiProtocol.commands(many).size)
     }
 
+    @Test fun onlyRejectedAttemptCanReopenAfterFreshPendingSnapshotWithoutAutoDelivery() {
+        val request = raw("confirm", "retry-request")
+        val delivery = ExtensionUiDelivery("transport", ExtensionUiDeliveryStatus.REJECTED)
+        var ui = ExtensionUiReducer.snapshot(ready(), snapshot(request), now)
+        ui = ui.copy(deliveries = mapOf("retry-request" to delivery))
+        assertNull("Rejected response remains blocked before fresh snapshot", ui.active(now))
+        val restored = ExtensionUiReducer.snapshot(ui, snapshot(request), now)
+        assertEquals("retry-request", restored.active(now)?.id)
+        assertTrue("Reopening is not an automatic response", restored.deliveries.isEmpty())
+        listOf(ExtensionUiDeliveryStatus.SENT, ExtensionUiDeliveryStatus.UNCERTAIN, ExtensionUiDeliveryStatus.ACCEPTED).forEach { status ->
+            val blocked = ExtensionUiReducer.snapshot(ui.copy(deliveries = mapOf("retry-request" to delivery.copy(status = status))), snapshot(request), now)
+            assertNull("$status may already be accepted and must never unlock", blocked.active(now))
+            assertEquals(status, blocked.deliveries["retry-request"]?.status)
+        }
+    }
+
+    @Test fun terminalOrMissingOrExpiredRejectedRequestNeverReopens() {
+        val request = raw("confirm", "rejected")
+        val ui = ExtensionUiReducer.snapshot(ready(), snapshot(request), now).copy(deliveries = mapOf(
+            "rejected" to ExtensionUiDelivery("transport", ExtensionUiDeliveryStatus.REJECTED)))
+        listOf("answered", "expired", "unavailable").forEach { status ->
+            val terminal = buildJsonArray { add(buildJsonObject { put("requestId", "rejected"); put("status", status) }) }
+            val restored = ExtensionUiReducer.snapshot(ui, snapshot(request, resolved = terminal), now)
+            assertNull(restored.active(now))
+            assertEquals(status, restored.resolved["rejected"])
+            assertEquals(ExtensionUiDeliveryStatus.REJECTED, restored.deliveries["rejected"]?.status)
+        }
+        val missing = ExtensionUiReducer.snapshot(ui, snapshot(), now)
+        assertNull(missing.active(now))
+        assertEquals("unavailable", missing.resolved["rejected"])
+        val expired = ExtensionUiReducer.snapshot(ui, snapshot(request), now + 60_001)
+        assertNull(expired.active(now + 60_001))
+        assertEquals("expired", expired.resolved["rejected"])
+    }
+
+    @Test fun editorTextRemainsSuggestionAndNeverGeneratesDelivery() {
+        val ui = ExtensionUiReducer.request(ready(), request("set_editor_text", fields = buildJsonObject { put("text", "扩展建议") }), now)
+        assertEquals("扩展建议", ui.suggestion)
+        assertTrue("Incoming extension text never generates a send", ui.deliveries.isEmpty())
+        // The real VM empty-composer regression is covered by ExtensionUiAcceptanceTest.
+    }
+
     @Test fun absenceOfCapabilityDisablesUiAndExplainsWhy() {
         val unsupported = ExtensionUiState()
         assertFalse(unsupported.supported)
