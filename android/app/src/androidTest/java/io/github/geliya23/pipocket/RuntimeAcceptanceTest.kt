@@ -92,8 +92,10 @@ class RuntimeAcceptanceTest {
             device.findObject(By.res(context.packageName, "emptyAction")).click()
             waitText("Fixture 项目")
             device.findObject(By.text("Fixture 项目")).click()
-            waitText("开始新对话")
-            device.findObject(By.textContains("开始新对话")).click()
+            waitText("我的对话")
+            assertTrue("Create session remains an explicit enabled dialog action", device.wait(Until.hasObject(By.res("android", "button1").enabled(true)), 8_000))
+            assertEquals("新建对话", device.findObject(By.res("android", "button1")).text)
+            device.findObject(By.res("android", "button1")).click()
             stateUntil("created session connected") { it.connected && it.model == "fixture-model" }
             assertNotNull("Expected first actual WebSocket", fixture.opens.poll(8, TimeUnit.SECONDS))
             assertEquals(1, fixture.creates.get())

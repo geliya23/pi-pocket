@@ -662,6 +662,8 @@ mod tests {
         assert!(listing_boundary(&cursor, "a", "different").is_err());
         assert!(listing_boundary(&"x".repeat(1025), "a", "").is_err());
         let legacy = encode_cursor(key);
+        assert_eq!(decode_cursor(&legacy).unwrap(), key);
+        assert!(decode_cursor(&"x".repeat(513)).is_err());
         assert_eq!(listing_boundary(&legacy, "a", "").unwrap(), key);
         assert!(listing_boundary(&legacy, "a", "search").is_err());
     }
