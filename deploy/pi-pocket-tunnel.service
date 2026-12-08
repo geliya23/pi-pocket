@@ -1,0 +1,21 @@
+[Unit]
+Description=Pi Pocket outbound Cloudflare Tunnel
+Wants=network-online.target
+After=network-online.target pi-pocket.service
+
+[Service]
+Type=simple
+ExecStart=/opt/pi-pocket/cloudflared/2026.12.0/cloudflared tunnel --no-autoupdate --edge-ip-version 4 --metrics 127.0.0.1:20248 run --token-file /etc/pi-pocket/tunnel-token
+Restart=always
+RestartSec=5
+TimeoutStopSec=40
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

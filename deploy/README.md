@@ -24,7 +24,20 @@
 
 ## Cloudflare
 
-本次使用新增独立 hostname `pi-pocket.finchina.qzz.io`，保留旧 `pi.finchina.qzz.io` 和所有其他路由。代理 DNS A 指向主机，Cloudflare strict SSL → 源站 rustls 443，Origin CA 证书只含新 hostname。没有新 Node 代理、cloudflared、Docker 或 Caddy 常驻进程。
+当前部署使用专属 **Cloudflare Named Tunnel**，固定 hostname 仍为 `pi-pocket.finchina.qzz.io`。链路为：手机 HTTPS/WSS → Cloudflare 边缘 → cloudflared 主动建立的加密隧道 → `https://127.0.0.1:8443` Rust 服务。无需公网入站 443/8443；网关只监听 loopback。保留旧 `pi.finchina.qzz.io` 和所有其他路由。
+
+此前直连回源出现 ClientHello 后 TCP RST，改用 Tunnel 后已通过公网真实 Pi RPC smoke。临时 `trycloudflare.com` 申请返回 429，因此使用有固定 DNS 的 Named Tunnel，不依赖临时域名或终端会话。
+
+部署要点：
+
+1. 从 Cloudflare 官方 GitHub Release 下载 `cloudflared-linux-amd64`，验证发布资产的 SHA-256 后安装。当前固定版本为 `2026.12.0`，不在本机编译，不自动升级。
+2. 创建仅用于 Pi Pocket 的 remotely managed tunnel；ingress 的 hostname 为上述域名，service 为 `https://127.0.0.1:8443`。设置 `originRequest.originServerName` 为证书主机名、`caPool` 为 `/etc/pi-pocket/tls/origin-ca-root.pem`、`noTLSVerify:false`，最后一条 ingress 为 `http_status:404`。
+3. 将连接器 token 保存为 `/etc/pi-pocket/tunnel-token`，权限 `0600`；通过 `--token-file` 读取，不写进 unit、命令行参数值、仓库或日志。
+4. 安装 `pi-pocket-tunnel.service` 并 `systemctl enable --now pi-pocket-tunnel.service`。metrics/readiness 仅监听 `127.0.0.1:20248`。`curl --fail http://127.0.0.1:20248/ready` 可检查连接器；无需开放此端口。
+5. 将此 hostname 的代理 DNS 改为 CNAME `<tunnel-id>.cfargotunnel.com`。删除**仅此 hostname**的旧 origin port override；不可修改其他站点的规则或全区 SSL 设置。
+6. 将网关配置 `bind` 改为 `127.0.0.1:8443`，正常排空后重启网关。保留本机 TLS 与证书校验，不使用 `noTLSVerify`。Tunnel 无需公网入站安全组规则；移除旧规则前确认没有其他服务共用。
+
+现在额外常驻一个 cloudflared 连接器，它有独立内存开销；不能把 Rust 网关 RSS 宣称为整个部署总内存。没有新增 Node 反向代理、Docker 或 Caddy。此迁移不改变 Android 协议、签名或 OTA，无需重新编译 APK。
 
 Origin CA 不是浏览器公信证书，公网客户端经 Cloudflare 边缘公信证书访问，不能把 Origin CA 导入手机来绕过校验。不开 insecure TLS、不把 token 放进 URL。保持全区 SSL 设置不变；若原区非 strict，仅配置新 hostname 的 scoped SSL 规则，不降级其他站点。
 

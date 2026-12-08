@@ -21,7 +21,7 @@ Release 同时提供精确字节签名的 manifest、DER 签名和校验和。�
 5. 点 **Save**。子更新页面使用已保存设置，不使用尚未保存的输入。
 6. 选择 Workspace 项目、新建会话，再选择可用模型并发消息。
 
-不要将令牌放到 URL、截图、GitHub Issue 或公开聊天。此部署明确复用主机 root 环境：配对客户端可令代理执行 root 权限任务，令牌不是文件系统沙箱。公网端口不可达时，先修复云安全组/网络，不要关闭 TLS 校验或把 Origin CA 导入手机。
+不要将令牌放到 URL、截图、GitHub Issue 或公开聊天。此部署明确复用主机 root 环境：配对客户端可令代理执行 root 权限任务，令牌不是文件系统沙箱。当前固定域名已改为 Cloudflare Tunnel 回源，不要求服务器公网入站端口；手机不需要安装 cloudflared、VPN 或 Origin CA。连接失败时先检查主机的 `pi-pocket-tunnel.service` 与网关状态，不要关闭 TLS 校验。
 
 若没有可用模型，主机需先运行 `pi` 并由用户自己通过 `/login` 配置提供商；不要经聊天粘贴密钥。连接/get_state 成功不代表已经可以进行真实模型推理。
 
