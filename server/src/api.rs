@@ -461,7 +461,7 @@ async fn websocket(mut socket: WebSocket, app: App, active: Arc<Active>, since: 
                             let mut reply = json!({"type":if accepted {"extension_ui_ack"} else {"extension_ui_rejected"},"sessionId":active.id,"id":id,"requestId":request_id,"status":if accepted {"accepted"} else {"rejected"}});
                             if !accepted { reply["error"] = json!("UI response unavailable"); }
                             if !send(&mut socket, &reply).await { break; }
-                            if !accepted { if !send(&mut socket, &active.ui_snapshot().await).await { break; } }
+                            if !accepted && !send(&mut socket, &active.ui_snapshot().await).await { break; }
                             continue;
                         }
                         let id=value["id"].as_str().unwrap_or("").to_string();
