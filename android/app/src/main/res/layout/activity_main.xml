@@ -6,11 +6,14 @@
     <!-- Transparent chrome floats on the single atmosphere, never an edge-to-edge bar. -->
     <LinearLayout android:id="@+id/toolbar" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_marginHorizontal="@dimen/native_page_list" android:paddingTop="8dp" android:paddingBottom="8dp"
-        android:gravity="center_vertical" android:clipChildren="false">
+        android:gravity="center_vertical" android:clipChildren="false" android:clipToPadding="false">
         <Button android:id="@+id/sessions" style="@style/Widget.PiPocket.Button.Outline"
             android:layout_width="wrap_content" android:layout_height="@dimen/native_toolbar"
-            android:minWidth="0dp" android:text="@string/action_sessions" />
+            android:minWidth="0dp" android:drawableStart="@drawable/ic_native_workspace" android:drawablePadding="8dp" android:text="@string/action_sessions" />
         <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+        <Button android:id="@+id/diagnostics" style="@style/Widget.PiPocket.Button.Icon"
+            android:layout_width="@dimen/native_toolbar" android:layout_height="@dimen/native_toolbar"
+            android:layout_marginEnd="8dp" android:text="检测" android:textSize="15sp" android:contentDescription="@string/action_diagnostics" />
         <Button android:id="@+id/sessionActions" style="@style/Widget.PiPocket.Button.Icon"
             android:layout_width="@dimen/native_toolbar" android:layout_height="@dimen/native_toolbar"
             android:contentDescription="对话操作" android:text="⋮" />
@@ -39,31 +42,28 @@
             <Button android:id="@+id/models" style="@style/Widget.PiPocket.Button.Ghost"
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="44dp"
                 android:minWidth="0dp" android:maxWidth="160dp" android:maxLines="2" android:ellipsize="end" android:text="@string/action_model" />
+            <Button android:id="@+id/stop" style="@style/Widget.PiPocket.Button.Danger"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="44dp"
+                android:minWidth="0dp" android:visibility="gone" android:text="@string/action_stop" />
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
             <TextView android:id="@+id/connectionDetail" style="@style/TextAppearance.PiPocket.Caption"
                 android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
                 android:lineSpacingExtra="2dp" android:text="@string/connection_detail" />
-            <Button android:id="@+id/diagnostics" style="@style/Widget.PiPocket.Button.Ghost"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="44dp"
-                android:minWidth="0dp" android:paddingStart="10dp" android:paddingEnd="0dp" android:text="@string/action_diagnostics" />
-            <Button android:id="@+id/stop" style="@style/Widget.PiPocket.Button.Danger"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="44dp"
-                android:minWidth="0dp" android:visibility="gone" android:text="@string/action_stop" />
         </LinearLayout>
     </LinearLayout>
     <Button android:id="@+id/history" style="@style/Widget.PiPocket.Button.Ghost"
         android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center_horizontal"
         android:minWidth="0dp" android:visibility="gone" android:text="@string/action_history" />
     <TextView android:id="@+id/historyNotice" style="@style/TextAppearance.PiPocket.Caption"
-        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:visibility="gone" />
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:maxLines="2" android:ellipsize="end" android:visibility="gone" />
     <TextView android:id="@+id/imageNotice" style="@style/TextAppearance.PiPocket.Caption"
-        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:visibility="gone" />
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:maxLines="2" android:ellipsize="end" android:visibility="gone" />
 
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:layout_marginTop="@dimen/native_panel_gap" android:clipChildren="false" android:clipToPadding="false">
+        android:layout_marginTop="@dimen/native_panel_gap" android:clipChildren="true" android:clipToPadding="true">
         <androidx.recyclerview.widget.RecyclerView android:id="@+id/messages"
-            android:layout_width="match_parent" android:layout_height="match_parent" android:clipToPadding="false"
+            android:layout_width="match_parent" android:layout_height="match_parent" android:clipChildren="false" android:clipToPadding="false"
             android:paddingHorizontal="@dimen/native_page_list" android:paddingTop="4dp" android:paddingBottom="14dp" android:scrollbars="vertical" />
         <ScrollView android:id="@+id/emptyScroll" android:layout_width="match_parent" android:layout_height="match_parent"
             android:fillViewport="true" android:clipToPadding="false" android:visibility="gone" android:scrollbars="none">
@@ -109,7 +109,7 @@
         <EditText android:id="@+id/prompt" style="@style/Widget.PiPocket.Input"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="54dp"
             android:hint="@string/prompt_hint" android:inputType="textMultiLine|textCapSentences" android:maxLines="5" android:gravity="top|start" />
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/composerActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
             <Button android:id="@+id/attach" style="@style/Widget.PiPocket.Button.Ghost"
                 android:layout_width="44dp" android:layout_height="44dp" android:minWidth="0dp" android:paddingHorizontal="0dp"
                 android:contentDescription="@string/action_attach" android:text="＋" android:textSize="24sp" />
@@ -117,7 +117,7 @@
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="44dp"
                 android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="命令" />
             <Spinner android:id="@+id/sendMode" style="@style/Widget.PiPocket.Spinner"
-                android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1" android:spinnerMode="dropdown" />
+                android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="44dp" android:layout_weight="1" android:spinnerMode="dropdown" />
             <Button android:id="@+id/send" style="@style/Widget.PiPocket.Button.Primary"
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp"
                 android:minWidth="68dp" android:minHeight="50dp" android:text="@string/action_send" />

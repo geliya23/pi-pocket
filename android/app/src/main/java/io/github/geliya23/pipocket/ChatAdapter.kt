@@ -61,6 +61,7 @@ class ChatAdapter(
         fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false; clipToPadding = false
             layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             val halfGap = context.resources.getDimensionPixelSize(R.dimen.native_panel_gap) / 2
             setPadding(0, halfGap, 0, halfGap)

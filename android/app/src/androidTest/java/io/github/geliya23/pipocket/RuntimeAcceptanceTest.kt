@@ -7,6 +7,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.first
@@ -47,6 +48,22 @@ class RuntimeAcceptanceTest {
         }
         fun waitText(value: String) {
             assertTrue("Missing fixture UI: $value", device.wait(Until.hasObject(By.textContains(value)), 12_000))
+        }
+        fun scrollToMessageText(value: String) {
+            val selector = By.textContains(value)
+            if (device.wait(Until.hasObject(selector), 1_000)) return
+            val messages = By.res(context.packageName, "messages")
+            assertTrue("Real messages RecyclerView must be visible", device.wait(Until.hasObject(messages), 8_000))
+            for (direction in listOf(Direction.UP, Direction.DOWN)) {
+                repeat(8) {
+                    if (device.hasObject(selector)) return
+                    val list = device.findObject(messages)
+                    assertNotNull("Messages RecyclerView remains available while scrolling", list)
+                    list!!.scroll(direction, 0.6f)
+                    if (device.wait(Until.hasObject(selector), 500)) return
+                }
+            }
+            waitText(value)
         }
         fun waitRes(id: String) {
             assertTrue("Missing view: $id", device.wait(Until.hasObject(By.res(context.packageName, id)), 8_000))
@@ -142,12 +159,16 @@ class RuntimeAcceptanceTest {
                     it.conversation.rows.any { row -> row.tool && row.isError }
             }
             waitText("提供商")
-            waitText("失败")
             assertFalse("Provider diagnostics must be classified, not echoed", device.hasObject(By.textContains("fixture-secret")))
+            // The final provider error and preceding tool row may occupy different viewports.
+            scrollToMessageText("fixture-tool")
+            waitText("失败")
+            assertFalse("Tool diagnostics must not expose raw server secrets", device.hasObject(By.textContains("fixture-secret")))
             // Tool results start folded: expand the actual error tool row before checking result text.
             val toolLabel = device.findObjects(By.textContains("fixture-tool")).firstOrNull()
             assertNotNull("Tool error row must be visible", toolLabel)
             toolLabel!!.click()
+            scrollToMessageText("fixture 工具输出")
             waitText("fixture 工具输出")
 
             val uncertainWrite = send("桥接写入不确定")

@@ -15,6 +15,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.first
@@ -42,8 +44,21 @@ import java.util.concurrent.atomic.AtomicLong
 class P3AcceptanceTest {
     @Test fun fixtureNativeMarkdownAndAuthenticatedReturnedImageStayInert() = withFixture("p3-render", render = true) { h ->
         h.connect()
-        h.text("不加载远程图片") // Wait for the asynchronous native Markdown projection, not raw source.
+        // Text and media need not fit in the same viewport at system body sizes.
+        // Scroll the real RecyclerView; never replace UI assertions with fixture/VM state.
+        h.scrollMessagesTo(By.textContains("不加载远程图片")) // Wait for the asynchronous native Markdown projection, not raw source.
         h.text("<b>P3 inert HTML</b>")
+        h.scenario.onActivity { activity ->
+            val views = descendants(activity.window.decorView)
+            assertFalse("Markdown must never create a WebView", views.any { it is WebView })
+            val body = views.filterIsInstance<TextView>().first { it.text.contains("P3标题") }
+            assertFalse("Markdown heading delimiters are rendered, not shown raw", body.text.contains("# P3标题"))
+            assertTrue("HTML remains literal inert text", body.text.contains("<b>P3 inert HTML</b>"))
+            val spans = body.text as? Spanned
+            assertNotNull("Native Markdown uses Android spans", spans)
+            assertTrue("Bold formatting is real", spans!!.getSpans(0, spans.length, StyleSpan::class.java).isNotEmpty())
+        }
+        h.scrollMessagesTo(By.desc("对话图片"))
         assertTrue("Returned native image becomes visible", h.device.wait(Until.hasObject(By.desc("对话图片")), 8_000))
         val media = h.fixture.media.poll(8, TimeUnit.SECONDS)
         assertNotNull("Production image loader must request authenticated media", media)
@@ -53,13 +68,7 @@ class P3AcceptanceTest {
             assertTrue("Image was decoded into a native ImageView", views.filterIsInstance<ImageView>().any {
                 it.contentDescription == "对话图片" && it.visibility == View.VISIBLE && it.drawable != null
             })
-            assertFalse("Markdown must never create a WebView", views.any { it is WebView })
-            val body = views.filterIsInstance<TextView>().first { it.text.contains("P3标题") }
-            assertFalse("Markdown heading delimiters are rendered, not shown raw", body.text.contains("# P3标题"))
-            assertTrue("HTML remains literal inert text", body.text.contains("<b>P3 inert HTML</b>"))
-            val spans = body.text as? Spanned
-            assertNotNull("Native Markdown uses Android spans", spans)
-            assertTrue("Bold formatting is real", spans!!.getSpans(0, spans.length, StyleSpan::class.java).isNotEmpty())
+            assertFalse("Returned image must never create a WebView", views.any { it is WebView })
         }
         assertNull("Markdown remote image destination must never be fetched", h.fixture.remote.poll(500, TimeUnit.MILLISECONDS))
         assertNull("Rendering cannot send work", h.fixture.work.poll(300, TimeUnit.MILLISECONDS))
@@ -201,6 +210,21 @@ class P3AcceptanceTest {
             state("real socket and correlated metadata") { it.connected && it.selectedModel?.id == "text-model" && it.modelOptions.size == 2 }
         }
         fun text(value: String) { assertTrue("Missing P3 UI: $value", device.wait(Until.hasObject(By.textContains(value)), 8_000)) }
+        fun scrollMessagesTo(selector: BySelector) {
+            if (device.wait(Until.hasObject(selector), 1_000)) return
+            val messages = By.res(pkg, "messages")
+            assertTrue("Real messages RecyclerView must be visible", device.wait(Until.hasObject(messages), 8_000))
+            for (direction in listOf(Direction.UP, Direction.DOWN)) {
+                repeat(8) {
+                    if (device.hasObject(selector)) return
+                    val list = device.findObject(messages)
+                    assertNotNull("Messages RecyclerView remains available while scrolling", list)
+                    list!!.scroll(direction, 0.6f)
+                    if (device.wait(Until.hasObject(selector), 500)) return
+                }
+            }
+            assertTrue("Missing P3 message UI after scrolling: $selector", device.wait(Until.hasObject(selector), 8_000))
+        }
         fun action(label: String) {
             assertTrue("Session action entry", device.wait(Until.hasObject(By.res(pkg, "sessionActions")), 8_000))
             device.findObject(By.res(pkg, "sessionActions")).click()
@@ -231,7 +255,7 @@ class P3AcceptanceTest {
         val controls = LinkedBlockingQueue<JsonObject>()
         val work = LinkedBlockingQueue<JsonObject>()
         private val png: ByteArray = ByteArrayOutputStream().use { output ->
-            // Wide/short valid PNG keeps the native image and Markdown in one bounded viewport.
+            // Wide/short valid PNG limits media height; the test scrolls text and image independently.
             val bitmap = Bitmap.createBitmap(48, 8, Bitmap.Config.ARGB_8888)
             try { bitmap.eraseColor(android.graphics.Color.BLUE); check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); output.toByteArray() }
             finally { bitmap.recycle() }

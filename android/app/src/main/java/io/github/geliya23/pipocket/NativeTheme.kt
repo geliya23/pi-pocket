@@ -7,9 +7,12 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.View
 import androidx.core.content.ContextCompat
 
@@ -21,6 +24,17 @@ object NativeTheme {
         Glass(context, radius, clear)
 
     fun atmosphere(context: Context): Drawable = Atmosphere(context)
+
+    /** A dialog owns a separate window. Without compositor blur, translucent glass alone
+     * exposes sharp text from the activity below, so back it with an opaque rounded canvas.
+     */
+    fun sheet(context: Context): Drawable = LayerDrawable(arrayOf(
+        GradientDrawable().apply {
+            setColor(ContextCompat.getColor(context, R.color.native_canvas))
+            cornerRadius = context.resources.getDimension(R.dimen.native_radius_hero)
+        },
+        glass(context, R.dimen.native_radius_hero)
+    ))
 
     fun panel(view: View, radius: Int = R.dimen.native_radius_panel, clear: Boolean = false) {
         view.background = glass(view.context, radius, clear)
@@ -35,16 +49,21 @@ object NativeTheme {
         private val height = context.resources.getDimension(R.dimen.native_atmosphere_height)
         private val radius = context.resources.getDimension(R.dimen.native_glow_radius)
         private val glowY = context.resources.getDimension(R.dimen.native_glow_y)
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            paint.shader = null; paint.color = canvasColor
-            canvas.drawRect(b, paint)
-            paint.shader = LinearGradient(0f, b.top.toFloat(), 0f, b.top + height,
+        private var mistShader: Shader? = null
+        private var glowShader: Shader? = null
+        override fun onBoundsChange(bounds: Rect) {
+            mistShader = LinearGradient(0f, bounds.top.toFloat(), 0f, bounds.top + height,
                 mist, canvasColor, Shader.TileMode.CLAMP)
-            canvas.drawRect(b, paint)
-            paint.shader = RadialGradient(b.left + b.width() * .92f, b.top + glowY,
+            glowShader = RadialGradient(bounds.left + bounds.width() * .92f, bounds.top + glowY,
                 radius, glow, glow and 0x00ffffff, Shader.TileMode.CLAMP)
-            canvas.drawRect(b, paint)
+        }
+        override fun draw(canvas: Canvas) {
+            paint.shader = null; paint.color = canvasColor
+            canvas.drawRect(bounds, paint)
+            paint.shader = mistShader
+            canvas.drawRect(bounds, paint)
+            paint.shader = glowShader
+            canvas.drawRect(bounds, paint)
             paint.shader = null
         }
         override fun setAlpha(alpha: Int) = Unit
@@ -63,16 +82,20 @@ object NativeTheme {
         private val shadow = ContextCompat.getColor(context, R.color.native_shadow)
         private val shadowRadius = context.resources.getDimension(R.dimen.native_shadow_radius)
         private val shadowY = context.resources.getDimension(R.dimen.native_shadow_y)
-        override fun draw(canvas: Canvas) {
+        private var rimShader: Shader? = null
+        override fun onBoundsChange(bounds: Rect) {
             rect.set(bounds)
             rect.inset(rimWidth / 2, rimWidth / 2)
+            rimShader = LinearGradient(0f, rect.top, 0f, rect.bottom, rim, rimBottom, Shader.TileMode.CLAMP)
+        }
+        override fun draw(canvas: Canvas) {
             val r = radius.coerceAtMost(rect.height() / 2)
             paint.style = Paint.Style.FILL; paint.shader = null; paint.color = fill
             paint.setShadowLayer(shadowRadius, 0f, shadowY, shadow)
             canvas.drawRoundRect(rect, r, r, paint)
             paint.clearShadowLayer()
             paint.style = Paint.Style.STROKE; paint.strokeWidth = rimWidth
-            paint.shader = LinearGradient(0f, rect.top, 0f, rect.bottom, rim, rimBottom, Shader.TileMode.CLAMP)
+            paint.shader = rimShader
             canvas.drawRoundRect(rect, r, r, paint)
             paint.shader = null; paint.style = Paint.Style.FILL
         }

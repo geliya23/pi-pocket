@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.MotionEvent
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -49,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         binding.root.background = NativeTheme.atmosphere(this)
         NativeTheme.panel(binding.connectionPanel, clear = true)
         NativeTheme.panel(binding.composer, R.dimen.native_radius_hero)
-        listOf(binding.sessions, binding.settings, binding.sessionActions).forEach {
+        listOf(binding.sessions, binding.settings, binding.sessionActions, binding.diagnostics).forEach {
             NativeTheme.panel(it, R.dimen.native_radius_capsule)
         }
         nativeButton(binding.send, primary = true)
@@ -69,6 +70,14 @@ class MainActivity : AppCompatActivity() {
         binding.messages.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.messages.adapter = adapter
         binding.sendMode.adapter = nativeRows(listOf("普通消息", "调整任务", "后续消息"), spinner = true)
+        if (resources.configuration.screenWidthDp < 360 || resources.configuration.fontScale >= 1.3f) {
+            // Keep the selected send mode readable even when the busy label becomes 补充指令.
+            binding.composerActions.removeView(binding.sendMode)
+            binding.composerActions.addView(Space(this), 2,
+                LinearLayout.LayoutParams(0, 1, 1f))
+            binding.composer.addView(binding.sendMode, 1,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         binding.prompt.setText(vm.state.value.draftText)
         binding.sendMode.setSelection(listOf("prompt", "steer", "follow_up").indexOf(vm.state.value.draftType).coerceAtLeast(0))
         binding.prompt.doAfterTextChanged { vm.updateDraft(it?.toString().orEmpty()) }
@@ -185,6 +194,9 @@ class MainActivity : AppCompatActivity() {
                         else -> "查看连接检测"
                     }
                     binding.emptyAction.isEnabled = !state.loading
+                    // Connected state already has a live status + model. Keep the redundant
+                    // detail in diagnostics, leaving the conversation the majority of the screen.
+                    (binding.connectionDetail.parent as View).visibility = if (state.connected) View.GONE else View.VISIBLE
                     binding.connectionDetail.text = when {
                         state.connected && state.conversation.busy -> "正在处理 · 你可以补充指令，或停止当前任务"
                         state.connected -> "实时连接已就绪 · ${state.model.ifBlank { "请选择可用模型" }}" + state.thinkingLevel.takeIf { it.isNotBlank() }?.let { " · 思考${ModelMetadata.thinkingNames[it]}" }.orEmpty()
@@ -260,7 +272,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun nativeDialog(dialog: AlertDialog) {
         dialog.window?.apply {
-            setBackgroundDrawable(NativeTheme.glass(this@MainActivity, R.dimen.native_radius_hero))
+            setBackgroundDrawable(NativeTheme.sheet(this@MainActivity))
             setDimAmount(.18f)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             setLayout(minOf(560.dp, resources.displayMetrics.widthPixels - 32.dp), ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -283,6 +295,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (view is ListView) {
                 view.divider = null
+                preserveListGestures(view)
                 view.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
                     override fun onChildViewAdded(parent: View?, child: View?) { child?.let(::style) }
                     override fun onChildViewRemoved(parent: View?, child: View?) = Unit
@@ -291,6 +304,17 @@ class MainActivity : AppCompatActivity() {
             if (view is ViewGroup) for (index in 0 until view.childCount) style(view.getChildAt(index))
         }
         dialog.window?.decorView?.let(::style)
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun preserveListGestures(list: ListView) {
+        // The ListView still performs its own clicks/accessibility actions. Only reserve
+        // drags that begin on it; drag the surrounding form to scroll the outer sheet.
+        list.setOnTouchListener { view, event ->
+            view.parent.requestDisallowInterceptTouchEvent(
+                event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL)
+            false
+        }
     }
 
     private fun nativeRows(values: List<String>, spinner: Boolean = false): ArrayAdapter<String> =
@@ -305,7 +329,9 @@ class MainActivity : AppCompatActivity() {
                     if (!spinner || dropdown) maxLines = Int.MAX_VALUE
                 }
             }
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = row(super.getView(position, convertView, parent), false)
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = row(super.getView(position, convertView, parent), false).apply {
+                if (spinner) (this as? TextView)?.let { it.text = "${getItem(position)} ▾" }
+            }
             override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View = row(super.getDropDownView(position, convertView, parent), true)
         }
 
