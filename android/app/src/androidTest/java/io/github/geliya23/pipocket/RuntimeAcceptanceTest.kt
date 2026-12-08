@@ -71,6 +71,7 @@ class RuntimeAcceptanceTest {
         context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE).edit().clear().commit()
         server.start()
         try {
+            AcceptanceDevice.prepare()
             val launched = ActivityScenario.launch(MainActivity::class.java)
             scenario = launched
             launched.onActivity { vm = ViewModelProvider(it).get(PocketViewModel::class.java) }
@@ -171,6 +172,9 @@ class RuntimeAcceptanceTest {
             assertNull("Reconnect must not automatically replay work", fixture.work.poll(2, TimeUnit.SECONDS))
             waitText("不确定")
             shot("02-runtime-fixture-errors-uncertain.png")
+        } catch (error: Throwable) {
+            AcceptanceDevice.failure("runtime-messages", error, scenario)
+            throw error
         } finally {
             scenario?.close()
             server.shutdown()
@@ -188,6 +192,7 @@ class RuntimeAcceptanceTest {
         context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE).edit().clear().commit()
         server.start()
         try {
+            AcceptanceDevice.prepare()
             SecureSettings(context).save(ConnectionConfig(server.url("/").toString().trimEnd('/'), "fixture-token"))
             val launched = ActivityScenario.launch(MainActivity::class.java)
             scenario = launched
@@ -217,6 +222,9 @@ class RuntimeAcceptanceTest {
             awaitState(vm, "failed clear_queue reported without stop") { it.status.contains("清空队列未成功") }
             assertNull("Rejected clear_queue must not trigger abort", fixture.controls.poll(2, TimeUnit.SECONDS))
             assertTrue("Failure should explain that stop did not occur", vm.state.value.status.contains("尚未停止"))
+        } catch (error: Throwable) {
+            AcceptanceDevice.failure("runtime-stop", error, scenario)
+            throw error
         } finally {
             scenario?.close()
             server.shutdown()
@@ -237,6 +245,7 @@ class RuntimeAcceptanceTest {
         prefs.edit().clear().commit()
         server.start()
         try {
+            AcceptanceDevice.prepare()
             SecureSettings(context).save(ConnectionConfig(server.url("/").toString().trimEnd('/'), "fixture-token"))
             val launched = ActivityScenario.launch(MainActivity::class.java)
             scenario = launched
@@ -292,6 +301,9 @@ class RuntimeAcceptanceTest {
             assertTrue("Restored editor must be visible", device.wait(Until.hasObject(By.res(context.packageName, "prompt")), 8_000))
             assertEquals(draft, device.findObject(By.res(context.packageName, "prompt")).text)
             assertFalse("Uncertain editor is locked pending explicit human decision", device.findObject(By.res(context.packageName, "prompt")).isEnabled)
+        } catch (error: Throwable) {
+            AcceptanceDevice.failure("runtime-recreation", error, scenario)
+            throw error
         } finally {
             scenario?.close()
             server.shutdown()

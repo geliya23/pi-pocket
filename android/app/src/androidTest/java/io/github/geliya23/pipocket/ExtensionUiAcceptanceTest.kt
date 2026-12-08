@@ -81,6 +81,7 @@ class ExtensionUiAcceptanceTest {
         context.getSharedPreferences("connection-v1", Context.MODE_PRIVATE).edit().clear().commit()
         server.start()
         try {
+            AcceptanceDevice.prepare()
             SecureSettings(context).save(ConnectionConfig(server.url("/").toString().trimEnd('/'), "fixture-extension-token"))
             val launched = ActivityScenario.launch(MainActivity::class.java)
             scenario = launched
@@ -210,6 +211,9 @@ class ExtensionUiAcceptanceTest {
             assertNull("Reconnect must not resend a UI response", fixture.answers.poll(2, TimeUnit.SECONDS))
             assertNull("Reconnect must not replay a work command", fixture.work.poll(300, TimeUnit.MILLISECONDS))
             shot("P2-02-fixture-presentation-reconciled.png")
+        } catch (error: Throwable) {
+            AcceptanceDevice.failure("extension-ui", error, scenario)
+            throw error
         } finally {
             scenario?.close()
             server.shutdown()
