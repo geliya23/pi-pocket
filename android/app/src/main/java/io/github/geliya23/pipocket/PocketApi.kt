@@ -57,10 +57,46 @@ class PocketApi {
     }
 
     private fun parseResponse(response: Response): JsonObject {
-        if (!response.isSuccessful) throw ConnectionErrors.Http(response.code)
-        return try { parseObject(readBounded(response, 2 * 1024 * 1024).toString(Charsets.UTF_8)) }
+        if (!response.isSuccessful) {
+            // Status remains authoritative even for an empty, oversized or non-JSON error body.
+            // Only fixed public error codes survive; never retain arbitrary server diagnostics.
+            val code = runCatching {
+                parseObject(readBounded(response, 32 * 1024).toString(Charsets.UTF_8)).obj("error").text("code")
+            }.getOrNull()?.takeIf { it in setOf("session_index_limit", "history_changed") }
+            throw ConnectionErrors.Http(response.code, code)
+        }
+        val raw = try { readBounded(response, 2 * 1024 * 1024).toString(Charsets.UTF_8) }
+        catch (_: IllegalArgumentException) { throw ConnectionErrors.Protocol("服务器响应格式无法识别") }
+        return try { parseObject(raw) }
         catch (_: IllegalArgumentException) { throw ConnectionErrors.Protocol("服务器响应格式无法识别") }
         catch (_: IllegalStateException) { throw ConnectionErrors.Protocol("服务器响应格式无法识别") }
+    }
+
+    /** Only authenticated same-origin opaque references are downloadable. No URLs from content. */
+    suspend fun loadMedia(ref: MediaRef): ByteArray = withContext(Dispatchers.IO) {
+        require(MediaProtocol.valid(ref)) { "服务器图片元数据不匹配" }
+        val candidate = config
+        val call = client.newCall(request(candidate, "/api/v1/media/${ref.mediaId}", false).get().build())
+        // Closing a row/background cancellation also stops a blocked network read.
+        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) { continuation.resumeWith(Result.failure(e)) }
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            if (!it.isSuccessful) throw ConnectionErrors.Http(it.code)
+                            val mime = it.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+                            require(mime == ref.mimeType) { "服务器图片元数据不匹配" }
+                            val bytes = readBounded(it, MediaProtocol.MAX_BYTES.toInt())
+                            require(bytes.size.toLong() == ref.size && mediaMime(bytes) == ref.mimeType) { "服务器图片元数据不匹配" }
+                            bytes
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
+        }
     }
 
     suspend fun upload(bytes: ByteArray): JsonObject = withContext(Dispatchers.IO) {
@@ -80,7 +116,7 @@ class PocketApi {
         val listener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (socket !== webSocket) return
-                if (text.length > 512 * 1024) { webSocket.cancel(); closeWith(webSocket, onClosed, "服务器消息超过大小限制") ; return }
+                if (text.length > 512 * 1024 || text.toByteArray(Charsets.UTF_8).size > 512 * 1024) { webSocket.cancel(); closeWith(webSocket, onClosed, "服务器消息超过大小限制") ; return }
                 try { onEvent(parseObject(text)) }
                 catch (_: Exception) { webSocket.cancel(); closeWith(webSocket, onClosed, "服务器发送了无法识别的 WebSocket 消息") }
             }
@@ -113,6 +149,12 @@ class PocketApi {
     fun disconnect() { val previous = socket; socket = null; previous?.close(1000, "Leaving foreground") }
     fun close() { disconnect(); client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
     companion object {
+        internal fun mediaMime(bytes: ByteArray): String? = when {
+            bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) -> "image/png"
+            bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() -> "image/jpeg"
+            bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
+            else -> null
+        }
         fun readBounded(response: Response, max: Int): ByteArray {
             val body = response.body ?: throw IOException("服务器返回空响应")
             require(body.contentLength() <= max) { "服务器响应超过大小限制" }

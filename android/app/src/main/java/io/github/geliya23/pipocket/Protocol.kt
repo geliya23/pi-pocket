@@ -17,7 +17,9 @@ data class ContentBlock(
     val text: String = "",
     val args: JsonObject? = null,
     val complete: Boolean = false,
-    val collapsed: Boolean = type == "thinking"
+    val collapsed: Boolean = type == "thinking",
+    val image: MediaRef? = null,
+    val mediaUnavailable: String? = null
 )
 
 /**
@@ -59,15 +61,31 @@ object EventReducer {
     const val MAX_ROWS = 200
     const val MAX_TEXT = 32000
 
-    private fun boundedBlock(block: ContentBlock) = block.copy(text = block.text.takeLast(MAX_TEXT))
-    private fun bounded(rows: List<ChatRow>) = rows.takeLast(MAX_ROWS).map {
-        it.copy(text = it.text.takeLast(MAX_TEXT), blocks = it.blocks.map(::boundedBlock))
+    const val MAX_BLOCKS = 128
+    const val MAX_MEDIA_REFS = 64
+
+    /** Apply again AFTER merging history pages. References only; bitmaps never enter state. */
+    fun boundedRows(rows: List<ChatRow>): List<ChatRow> {
+        var refs = 0
+        return rows.takeLast(MAX_ROWS).asReversed().map { row ->
+            var remainingText = MAX_TEXT
+            val blocks = row.blocks.take(MAX_BLOCKS).map { block ->
+                val text = block.text.take(remainingText); remainingText -= text.length
+                val image = block.image?.takeIf { MediaProtocol.valid(it) && refs < MAX_MEDIA_REFS }
+                if (image != null) refs++
+                block.copy(text = text, image = image,
+                    mediaUnavailable = if (block.type == "image" && image == null)
+                        block.mediaUnavailable?.let(MediaProtocol::reason) ?: "unavailable" else block.mediaUnavailable)
+            }
+            // Entry points sanitize JSON once. Do not recopy every old tool result on each text delta.
+            row.copy(text = row.text.takeLast(MAX_TEXT), blocks = blocks)
+        }.asReversed()
     }
 
     /** Text used by the existing row renderer; thinking remains visibly marked and separate. */
     fun content(message: JsonObject): String = when (val c = message["content"]) {
         is JsonPrimitive -> c.contentOrNull.orEmpty()
-        is JsonArray -> c.mapNotNull { blockText(it as? JsonObject) }.joinToString("\n")
+        is JsonArray -> c.take(MAX_BLOCKS).mapNotNull { blockText(it as? JsonObject) }.joinToString("\n")
         else -> ""
     }.takeLast(MAX_TEXT)
 
@@ -77,20 +95,20 @@ object EventReducer {
             "thinking" -> it.text("thinking").takeIf { text -> text.isNotBlank() }?.let { text -> "【思考】$text" }
             "image" -> "【图片】"
             // Tool calls are represented in ChatRow.blocks, not duplicated as tool result rows.
-            "toolCall" -> "【${it.text("name")}】${it["arguments"] ?: ""}"
+            "toolCall" -> "【${it.text("name").take(128)}】${MediaProtocol.sanitize(it["arguments"] as? JsonObject) ?: ""}"
             else -> null
         }
     }
 
     private fun blocks(message: JsonObject): List<ContentBlock> =
-        (message["content"] as? JsonArray)?.mapIndexedNotNull { index, element ->
+        (message["content"] as? JsonArray)?.take(MAX_BLOCKS)?.mapIndexedNotNull { index, element ->
             val part = element as? JsonObject ?: return@mapIndexedNotNull null
             val type = part.text("type")
             when (type) {
-                "text" -> ContentBlock(index, type, part.text("text"), complete = true)
-                "thinking" -> ContentBlock(index, type, part.text("thinking"), complete = true, collapsed = true)
-                "toolCall" -> ContentBlock(index, type, part["arguments"]?.jsonObjectOrNull?.let { it }?.toString().orEmpty(), part["arguments"]?.jsonObjectOrNull, true)
-                "image" -> ContentBlock(index, type, "【图片】", complete = true)
+                "text" -> ContentBlock(index, type, part.text("text").takeLast(MAX_TEXT), complete = true)
+                "thinking" -> ContentBlock(index, type, part.text("thinking").takeLast(MAX_TEXT), complete = true, collapsed = true)
+                "toolCall" -> MediaProtocol.sanitize(part["arguments"] as? JsonObject).let { ContentBlock(index, type, it?.toString().orEmpty(), it, true) }
+                "image" -> MediaProtocol.block(index, part)
                 else -> null
             }
         } ?: emptyList()
@@ -125,8 +143,8 @@ object EventReducer {
         isError: Boolean? = null,
         duration: Long? = null
     ): ChatRow {
-        val args = event["args"] as? JsonObject ?: previous?.args
-        val actualResult = result ?: event["partialResult"] as? JsonObject ?: previous?.result
+        val args = MediaProtocol.sanitize(event["args"] as? JsonObject ?: previous?.args)
+        val actualResult = result ?: event["partialResult"] as? JsonObject
         val text = toolText(actualResult).ifBlank { previous?.text.orEmpty() }
         return ChatRow(
             id = "tool-${event.text("toolCallId").ifBlank { previous?.id?.removePrefix("tool-").orEmpty() }}",
@@ -134,23 +152,24 @@ object EventReducer {
             text = text,
             tool = true,
             running = type != "tool_execution_end",
+            blocks = actualResult?.let(::blocks)?.takeIf { it.isNotEmpty() } ?: previous?.blocks.orEmpty(),
             args = args,
-            result = actualResult,
+            result = MediaProtocol.sanitize(actualResult) ?: previous?.result,
             isError = isError ?: previous?.isError ?: false,
             durationMs = duration ?: previous?.durationMs
         )
     }
 
-    fun history(items: JsonArray): List<ChatRow> = bounded(items.mapNotNull { item ->
+    fun history(items: JsonArray): List<ChatRow> = boundedRows(items.takeLast(MAX_ROWS).mapNotNull { item ->
         val e = item as? JsonObject ?: return@mapNotNull null
         val m = e["message"] as? JsonObject ?: if (e.containsKey("role")) e else return@mapNotNull null
         val role = m.text("role")
         // Persisted tool results already have a toolCallId; represent them exactly once.
         if (role == "toolResult") {
             val id = "tool-${m.text("toolCallId").ifBlank { e.text("id") }}"
-            val result = m
+            val result = MediaProtocol.sanitize(m)
             return@mapNotNull ChatRow(id, m.text("toolName").ifBlank { "tool" }, content(m), true, false,
-                args = null, result = result, isError = m.flag("isError"))
+                blocks = blocks(m), args = null, result = result, isError = m.flag("isError"))
         }
         val text = content(m)
         val safeError = RuntimeText.providerError(m.text("stopReason"), m.text("errorMessage"))
@@ -231,7 +250,7 @@ object EventReducer {
             "message_update" -> {
                 val d = r.obj("assistantMessageEvent")
                 val kind = d.text("type")
-                val index = d.long("contentIndex").toInt().coerceAtLeast(0)
+                val index = d.long("contentIndex").coerceIn(0, (MAX_BLOCKS - 1).toLong()).toInt()
                 if (kind in setOf("text_start", "text_delta", "text_end", "thinking_start", "thinking_delta", "thinking_end", "toolcall_start", "toolcall_delta", "toolcall_end")) {
                     val id = activeId ?: "assistant-stream-${seq.takeIf { it > 0 } ?: rows.size}"
                     val previous = rows.firstOrNull { it.id == id } ?: ChatRow(id, "assistant", "", running = true)
@@ -247,11 +266,11 @@ object EventReducer {
                         else -> existing?.text.orEmpty()
                     }
                     val toolCall = d["toolCall"] as? JsonObject
-                    val nextArgs = toolCall?.get("arguments") as? JsonObject ?: existing?.args
+                    val nextArgs = MediaProtocol.sanitize(toolCall?.get("arguments") as? JsonObject ?: existing?.args)
                     val next = ContentBlock(index, blockType,
-                        if (kind == "toolcall_end") toolCall?.get("arguments")?.toString().orEmpty() else nextText,
+                        if (kind == "toolcall_end") nextArgs?.toString().orEmpty() else nextText,
                         nextArgs, complete = kind.endsWith("end"), collapsed = blockType == "thinking")
-                    val newBlocks = (previous.blocks.filterNot { it.index == index } + next).sortedBy { it.index }
+                    val newBlocks = (previous.blocks.filterNot { it.index == index } + next).sortedBy { it.index }.take(MAX_BLOCKS)
                     upsert(previous.copy(text = blocksText(newBlocks), blocks = newBlocks))
                 }
             }
@@ -261,10 +280,11 @@ object EventReducer {
                 if (role == "toolResult") {
                     val callId = m.text("toolCallId")
                     val existing = rows.firstOrNull { it.id == "tool-$callId" }
-                    if (existing != null) {
-                        val result = m
-                        upsert(existing.copy(text = content(m).ifBlank { existing.text }, result = result,
-                            isError = if (m.containsKey("isError")) m.flag("isError") else existing.isError, running = false))
+                    if (callId.isNotBlank()) {
+                        val result = MediaProtocol.sanitize(m)
+                        val previous = existing ?: ChatRow("tool-$callId", m.text("toolName").ifBlank { "tool" }, "", tool = true)
+                        upsert(previous.copy(text = content(m).ifBlank { previous.text }, blocks = blocks(m), result = result,
+                            isError = if (m.containsKey("isError")) m.flag("isError") else previous.isError, running = false))
                     }
                 } else {
                     val id = activeId ?: messageId(m, role, "$role-stream-${seq.takeIf { it > 0 } ?: rows.size}")
@@ -295,7 +315,7 @@ object EventReducer {
         }
         // Bridge authority includes queued work/compaction; native settled alone may precede queued work.
         (event["settled"] as? JsonPrimitive)?.booleanOrNull?.let { busy = !it }
-        return base.copy(rows = bounded(rows), busy = busy, activeMessageId = activeId,
+        return base.copy(rows = boundedRows(rows), busy = busy, activeMessageId = activeId,
             activeMessageRole = activeRole, status = status)
     }
 

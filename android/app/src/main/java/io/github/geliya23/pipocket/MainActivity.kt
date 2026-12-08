@@ -29,7 +29,8 @@ import kotlinx.serialization.json.*
 class MainActivity : AppCompatActivity() {
     private val vm: PocketViewModel by viewModels()
     private lateinit var binding: ActivityMainBinding
-    private val adapter = ChatAdapter()
+    private val adapter by lazy { ChatAdapter(imageLoader = { ref -> vm.api.loadMedia(ref) }) }
+    private var sessionDialog: AlertDialog? = null
     private var extensionDialog: AlertDialog? = null
     private var extensionDialogId: String? = null
     private var extensionCountdown: TextView? = null
@@ -106,8 +107,8 @@ class MainActivity : AppCompatActivity() {
                     binding.extensionSubtitle.visibility = if (binding.extensionSubtitle.text.isEmpty()) View.GONE else View.VISIBLE
                     binding.extensionPanel.text = extensionSummary(state.extensionUi)
                     binding.extensionSuggestion.visibility = if (state.extensionUi.suggestion != null) View.VISIBLE else View.GONE
-                    binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else "工作对话"
-                    binding.models.text = state.model.ifBlank { "选择模型" }.take(40) + "  ▾"
+                    binding.title.text = if (state.sessionId.isBlank()) "Pi Pocket" else state.sessionName.ifBlank { "未命名对话" }
+                    binding.models.text = (if (state.modelChanging) "正在切换模型…" else state.selectedModel?.name?.ifBlank { state.model } ?: state.model.ifBlank { "选择模型" }).take(40) + "  ▾"
                     val manager = binding.messages.layoutManager as LinearLayoutManager
                     val atBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 3
                     adapter.submitList(state.conversation.rows) { if (atBottom && adapter.itemCount > 0) binding.messages.scrollToPosition(adapter.itemCount - 1) }
@@ -123,7 +124,13 @@ class MainActivity : AppCompatActivity() {
                     binding.send.isEnabled = state.connected && !state.conversation.exited && !state.uploading && !locked
                     binding.send.text = if (state.conversation.busy && selectedMode == 0) "补充指令" else "发送"
                     binding.stop.visibility = if (state.connected && state.conversation.busy) View.VISIBLE else View.GONE
-                    binding.attach.isEnabled = state.connected && !state.conversation.exited && !state.uploading && !locked
+                    val imageReason = ModelMetadata.imageBlockReason(state.selectedModel, state.modelChanging)
+                    binding.attach.isEnabled = state.connected && !state.conversation.exited && !state.uploading && !locked && imageReason == null
+                    binding.imageNotice.text = imageReason.orEmpty()
+                    binding.imageNotice.visibility = if (state.connected && imageReason != null) View.VISIBLE else View.GONE
+                    binding.historyNotice.text = state.historyNotice
+                    binding.historyNotice.visibility = if (state.historyNotice.isNotBlank()) View.VISIBLE else View.GONE
+                    binding.history.isEnabled = !state.conversation.busy && !state.historyLoading
                     binding.outbox.visibility = if (state.outbox != null) View.VISIBLE else View.GONE
                     binding.outbox.text = when (state.outbox?.status) {
                         OutboxStatus.SENDING -> "正在等待 Pi 回执 · 草稿已保留"
@@ -160,7 +167,7 @@ class MainActivity : AppCompatActivity() {
                     binding.emptyAction.isEnabled = !state.loading
                     binding.connectionDetail.text = when {
                         state.connected && state.conversation.busy -> "正在处理 · 你可以补充指令，或停止当前任务"
-                        state.connected -> "实时连接已就绪 · ${state.model.ifBlank { "请选择可用模型" }}"
+                        state.connected -> "实时连接已就绪 · ${state.model.ifBlank { "请选择可用模型" }}" + state.thinkingLevel.takeIf { it.isNotBlank() }?.let { " · 思考${ModelMetadata.thinkingNames[it]}" }.orEmpty()
                         state.serverReachable && state.sessionId.isBlank() -> "服务器已连通 · 请选择工作空间与会话，不是连接失败"
                         else -> state.diagnostic.ifBlank { "尚未开始对话 · 点「检测」查看连接步骤与原因" }
                     }
@@ -176,11 +183,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    override fun onStart() { super.onStart(); vm.foreground(true) }
+    override fun onStart() { super.onStart(); adapter.resume(); vm.foreground(true) }
     override fun onStop() {
+        adapter.pause(); sessionDialog?.dismiss(); sessionDialog = null
         // Programmatic/background dismissal is NOT cancellation or confirmation.
         extensionDialog?.dismiss(); extensionDialog = null; extensionDialogId = null; extensionCountdown = null
         vm.foreground(false); super.onStop()
+    }
+    override fun onDestroy() {
+        binding.messages.adapter = null
+        adapter.close()
+        super.onDestroy()
     }
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
     private fun color(id: Int) = ContextCompat.getColor(this, id)
@@ -287,32 +300,107 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("取消", null).show()
         }
     }
-    private fun sessions(projectId: String, more: Boolean = false) {
-        lifecycleScope.launch {
-            vm.loadSessions(projectId, more).join()
-            val state = vm.state.value
-            val items = listOf("＋ 开始新对话") + state.sessions.map {
-                "${it.text("name").ifBlank { "未命名对话 · ${it.text("id").take(8)}" }}${if (it.flag("active")) " · 当前" else ""}\n${it.text("updatedAt")}"
-            } + if (state.sessionCursor != null) listOf("查看更多对话…") else emptyList()
-            AlertDialog.Builder(this@MainActivity).setTitle("我的对话").setItems(items.toTypedArray()) { _, index ->
-                when { index == 0 -> vm.selectSession(projectId)
-                    index <= state.sessions.size -> vm.selectSession(projectId, state.sessions[index - 1].text("id"))
-                    else -> sessions(projectId, true) }
-            }.setNegativeButton("返回") { _, _ -> projects() }.show()
+    private fun sessions(projectId: String) {
+        sessionDialog?.dismiss()
+        val content = column()
+        val query = EditText(this).apply { hint = "搜索会话名称或 ID"; contentDescription = "搜索会话名称或 ID"; isSingleLine = true; maxLines = 1; setText("") }
+        content.addView(query)
+        val notice = content.label("正在搜索会话…")
+        val rows = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf())
+        val list = ListView(this).apply {
+            adapter = rows
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 280.dp)
         }
+        content.addView(list)
+        val more = content.action("继续搜索更多会话") { vm.loadSessions(projectId, true, query.text.toString()) }
+        val dialog = AlertDialog.Builder(this).setTitle("我的对话").setView(content)
+            .setPositiveButton("新建对话") { _, _ -> vm.selectSession(projectId) }
+            .setNegativeButton("关闭", null).create()
+        var shown: List<JsonObject> = emptyList()
+        var debounce: kotlinx.coroutines.Job? = null
+        query.doAfterTextChanged {
+            // Invalidate immediately, before debounce, so an earlier query can never flash newer results.
+            vm.cancelSessionSearch(); shown = emptyList(); rows.clear(); more.isEnabled = false
+            debounce?.cancel()
+            if (runCatching { SessionSearchPolicy.normalize(query.text.toString()) }.isFailure) {
+                notice.text = "搜索最多 128 个字符、512 字节"; more.visibility = View.GONE
+                return@doAfterTextChanged
+            }
+            notice.text = "正在搜索会话…"
+            debounce = lifecycleScope.launch { kotlinx.coroutines.delay(250); vm.loadSessions(projectId, query = query.text.toString()) }
+        }
+        list.setOnItemClickListener { _, _, index, _ ->
+            shown.getOrNull(index)?.let { vm.selectSession(projectId, it.text("id")); dialog.dismiss() }
+        }
+        val job = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { vm.state.collect { state ->
+                val expected = runCatching { SessionSearchPolicy.normalize(query.text.toString()) }.getOrNull()
+                if (state.sessionSearchProject != projectId || state.sessionQuery != expected) return@collect
+                shown = state.sessions
+                rows.clear(); rows.addAll(shown.map {
+                    "${it.text("name").take(512).ifBlank { "未命名对话 · ${it.text("id").take(8)}" }}" +
+                        (if (it.flag("active")) " · 当前" else "") + (if (it.flag("namePartial")) " · 名称未完整扫描" else "")
+                }); rows.notifyDataSetChanged()
+                notice.text = buildList {
+                    add(if (state.sessionSearchLoading) "正在搜索会话…" else state.sessionSearchNotice)
+                    if (state.sessionSearchPartial) add("结果不完整：" + state.sessionSearchReasons.joinToString("；").ifBlank { "部分记录未能完整扫描" })
+                }.joinToString("\n")
+                more.visibility = if (state.sessionCursor != null) View.VISIBLE else View.GONE
+                more.isEnabled = !state.sessionSearchLoading
+                more.text = if (state.sessionSearchLoading) "正在搜索…" else "继续搜索更多会话"
+            } }
+        }
+        dialog.setOnDismissListener { debounce?.cancel(); job.cancel(); vm.cancelSessionSearch(); if (sessionDialog === dialog) sessionDialog = null }
+        sessionDialog = dialog; dialog.show()
+        vm.loadSessions(projectId, query = "")
     }
     private fun models() {
         if (!vm.state.value.connected) { toast("请先选择工作空间并打开一个会话。"); return }
-        val models = vm.state.value.models
+        val models = vm.state.value.modelOptions
         if (models.isEmpty()) {
-            vm.rpc("get_available_models")
+            vm.refreshMetadata()
             AlertDialog.Builder(this).setTitle("尚无可用模型").setMessage("正在请求模型列表。若仍为空，请先在主机 Pi 中使用 /login 配置提供商，再回来选择模型。连接成功不代表已配置模型。")
                 .setPositiveButton("知道了", null).show(); return
         }
-        AlertDialog.Builder(this).setTitle("选择模型").setItems(models.map { "${it.text("id")}\n${it.text("provider")}" }.toTypedArray()) { _, index ->
+        AlertDialog.Builder(this).setTitle("选择模型 · 点选查看能力").setItems(models.map {
+            "${it.name.ifBlank { it.id }} · ${it.provider}\n" + when { it.input == null -> "图片能力未知"; it.supportsImages -> "支持图片"; else -> "仅文字" }
+        }.toTypedArray()) { _, index ->
             val model = models[index]
-            vm.rpc("set_model", buildJsonObject { put("provider", model.text("provider")); put("modelId", model.text("id")) }); vm.rpc("get_state")
-        }.setNegativeButton("取消", null).show()
+            AlertDialog.Builder(this).setTitle("模型能力").setMessage(model.summary())
+                .setPositiveButton("使用此模型") { _, _ -> if (!vm.setModel(model)) toast("模型尚未切换，请刷新后重试；附件已保留。") }
+                .setNegativeButton("取消", null).show()
+        }.setNeutralButton("刷新能力") { _, _ -> vm.refreshMetadata() }.setNegativeButton("取消", null).show()
+    }
+
+    private fun thinkingLevels() {
+        val levels = vm.state.value.thinkingLevels
+        if (levels.isEmpty() || vm.state.value.modelChanging) {
+            vm.refreshMetadata()
+            AlertDialog.Builder(this).setTitle("思考深度").setMessage("等待服务器返回当前模型可用档位；不会使用固定列表或猜测支持能力。")
+                .setPositiveButton("知道了", null).show(); return
+        }
+        AlertDialog.Builder(this).setTitle("思考深度 · 服务器可用档位").setItems(levels.map {
+            ModelMetadata.thinkingNames.getValue(it) + if (it == vm.state.value.thinkingLevel) " · 当前" else ""
+        }.toTypedArray()) { _, index -> if (!vm.setThinkingLevel(levels[index])) toast("模型能力已变化，请重新打开档位列表。") }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun usageStats() {
+        val content = column()
+        val notice = content.label("")
+        val summary = content.label("").apply { setTextIsSelectable(true) }
+        val refresh = content.action("刷新用量") { vm.refreshStats() }
+        val dialog = AlertDialog.Builder(this).setTitle("会话用量统计").setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("关闭", null).create()
+        val job = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { vm.state.collect {
+                notice.text = it.usageNotice
+                summary.text = it.usage?.summary() ?: "暂无用量；未知值不等于零。"
+                refresh.isEnabled = it.connected && !it.usageLoading
+                refresh.text = if (it.usageLoading) "正在读取…" else "刷新用量"
+            } }
+        }
+        dialog.setOnDismissListener { job.cancel() }; dialog.show(); vm.refreshStats()
     }
     private fun outboxDetails() {
         val entry = vm.state.value.outbox ?: return
@@ -336,14 +424,13 @@ class MainActivity : AppCompatActivity() {
             when (i) {
                 0 -> { val content = column(); val field = EditText(this).apply { hint = "给这段对话起个名字" }; content.addView(field)
                     AlertDialog.Builder(this).setTitle("重命名对话").setView(content).setPositiveButton("保存") { _, _ -> vm.rpc("set_session_name", buildJsonObject { put("name", field.text.toString()) }) }.setNegativeButton("取消", null).show() }
-                1 -> { val levels = arrayOf("off", "minimal", "low", "medium", "high", "xhigh")
-                    AlertDialog.Builder(this).setTitle("思考深度").setItems(arrayOf("关闭", "最少", "较低", "适中", "较高", "最高")) { _, n -> vm.rpc("set_thinking_level", buildJsonObject { put("level", levels[n]) }) }.show() }
+                1 -> thinkingLevels()
                 2 -> AlertDialog.Builder(this).setTitle("压缩上下文？").setMessage("Pi 将整理当前对话的上下文。")
                     .setPositiveButton("压缩") { _, _ -> vm.rpc("compact") }.setNegativeButton("取消", null).show()
                 3 -> AlertDialog.Builder(this).setMessage("清空尚未执行的调整指令与后续消息？")
                     .setPositiveButton("清空") { _, _ -> vm.rpc("clear_queue") }.setNegativeButton("取消", null).show()
                 4 -> vm.refreshHistory()
-                5 -> { vm.rpc("get_session_stats"); toast("正在请求用量统计，结果将显示在状态中。") }
+                5 -> usageStats()
                 6 -> AlertDialog.Builder(this).setTitle("确认未回执指令").setMessage("请先检查同步后的记录，确认哪些指令已经执行。清除 ${vm.state.value.pendingCount} 条本地未确认标记？此操作不会重发指令或取消任务。")
                     .setPositiveButton("已检查，清除标记") { _, _ -> vm.acknowledgeUncertain() }.setNegativeButton("保留标记", null).show()
                 7 -> vm.reopenSession()

@@ -1,6 +1,9 @@
 mod api;
 mod config;
 mod extension_ui;
+mod history;
+mod media;
+mod metadata;
 mod rpc;
 mod storage;
 mod update;

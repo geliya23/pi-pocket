@@ -11,14 +11,18 @@ import javax.net.ssl.SSLPeerUnverifiedException
 
 /** Safe, user-facing network diagnostics. Never includes URLs, headers, tokens, or response bodies. */
 object ConnectionErrors {
-    class Http(val code: Int) : IOException("HTTP $code")
+    class Http(val code: Int, val errorCode: String? = null) : IOException("HTTP $code")
     class WebSocket(val code: Int? = null, val failure: Throwable? = null) : IOException("WebSocket failure")
     class Protocol(message: String) : IOException(message)
 
     fun describe(error: Throwable): String {
         // Inspect the complete cause chain: TLS exceptions are often wrapped by OkHttp.
         if (error is WebSocket) return webSocket(error.code, error.failure)
-        findCause(error, Http::class.java)?.let { return http(it.code) }
+        findCause(error, Http::class.java)?.let {
+            if (it.errorCode == "session_index_limit") return "会话目录超过安全扫描上限（422）：请在服务端整理或归档旧会话后重试"
+            if (it.errorCode == "history_changed") return "会话分支或记录已变化：当前记录未混入旧页，请同步最新历史"
+            return http(it.code)
+        }
         findCause(error, Protocol::class.java)?.let { return protocol(it.message) }
         if (findCause(error, UnknownHostException::class.java) != null) return "无法解析服务器域名：请检查手机 DNS、网络或 VPN 设置"
         if (findCause(error, SSLHandshakeException::class.java) != null || findCause(error, SSLPeerUnverifiedException::class.java) != null) return "TLS 证书校验失败：请确认使用官方 HTTPS 域名，不要关闭证书校验"

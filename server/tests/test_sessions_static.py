@@ -11,8 +11,8 @@ SERVER = Path(__file__).resolve().parents[1]
 API = (SERVER / "src/api.rs").read_text()
 STORAGE = (SERVER / "src/storage.rs").read_text()
 RPC = (SERVER / "src/rpc.rs").read_text()
-LISTING = STORAGE.split("pub async fn paged_sessions(", 1)[1].split("pub async fn history(", 1)[0]
-NAMES = STORAGE.split("async fn session_name(", 1)[1].split("fn filename_id(", 1)[0]
+LISTING = STORAGE.split("pub async fn paged_sessions(", 1)[1].split("// History has its own", 1)[0]
+NAMES = STORAGE.split("async fn session_name_budget(", 1)[1].split("fn filename_id(", 1)[0]
 
 
 class SessionSourceInvariants(unittest.TestCase):
@@ -32,12 +32,14 @@ class SessionSourceInvariants(unittest.TestCase):
         self.assertLess(LISTING.index("active_on_disk |="), LISTING.index("key >= *b"))
         self.assertIn("active.filter(|_| !active_on_disk)", LISTING)
         self.assertIn("key < *b", LISTING)
-        self.assertIn("rows.truncate(limit)", LISTING)
+        self.assertIn("rows.truncate(MAX_LIST_CANDIDATES + 1)", LISTING)
+        self.assertLess(LISTING.index("session.name.to_lowercase().contains(&query)"), LISTING.index("if items.len() == limit"))
 
     def test_names_have_io_frame_and_character_caps(self):
         self.assertRegex(STORAGE, r"const MAX_SESSION_NAME: usize = 120;")
-        self.assertRegex(STORAGE, r"const MAX_SESSION_NAME_SCAN: usize = 4 \* 1024 \* 1024;")
-        self.assertIn("file.take(MAX_SESSION_NAME_SCAN as u64)", NAMES)
+        self.assertRegex(STORAGE, r"const MAX_SESSION_NAME_SCAN: usize = 64 \* 1024 \* 1024;")
+        self.assertIn("budget.min(MAX_SESSION_NAME_SCAN as u64)", NAMES)
+        self.assertIn("file.take(cap)", NAMES)
         self.assertIn("frame(&mut reader, MAX_FRAME)", NAMES)
         self.assertIn('raw.ends_with(b"\\n")', NAMES)
         self.assertRegex(NAMES, r"metadata_name\s*\.or\(first_user\)")
@@ -48,6 +50,21 @@ class SessionSourceInvariants(unittest.TestCase):
         for source in [LISTING, NAMES]:
             for mutation in ["set_permissions", "private_dir", "create_dir", "OpenOptions", "write_all", "remove_file"]:
                 self.assertNotIn(mutation, source)
+
+    def test_search_budgets_cursors_and_partial_results_are_explicit(self):
+        self.assertIn("MAX_LIST_CANDIDATES: usize = 64", STORAGE)
+        self.assertIn("MAX_DIRECTORY_ENTRIES: usize = 4096", STORAGE)
+        self.assertIn("MAX_LIST_IO: u64 = 512 * 1024 * 1024", STORAGE)
+        self.assertIn("remaining -= read.bytes", LISTING)
+        self.assertIn("last_scanned = Some(key)", LISTING)
+        self.assertIn('"namePartial":name_partial', LISTING)
+        self.assertIn('"partialReasons":partial_reasons', LISTING)
+        self.assertIn("decoded.project == project", STORAGE)
+        self.assertIn("decoded.query == query_hash(query)", STORAGE)
+        self.assertIn("cursor.len() > 1024", STORAGE)
+        self.assertIn("if cursor.len() > 512", STORAGE)  # shared/history codec unchanged
+        self.assertIn("StatusCode::UNPROCESSABLE_ENTITY", API)
+        self.assertIn('"session_index_limit"', API)
 
     def test_partial_pi_write_failure_is_explicitly_uncertain(self):
         self.assertIn('"uncertain":true', RPC)

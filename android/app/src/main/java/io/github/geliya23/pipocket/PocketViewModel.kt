@@ -12,6 +12,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Coalesces any number of in-flight triggers into one follow-up read. No timers or Android state. */
+internal class StatsRefreshCoalescer {
+    private var queued = false
+    fun request(inFlight: Boolean): Boolean {
+        if (inFlight) { queued = true; return false }
+        return true
+    }
+    fun takePending(): Boolean = queued.also { queued = false }
+    fun reset() { queued = false }
+    fun remainingDelay(lastStartedAt: Long, now: Long): Long =
+        if (lastStartedAt == Long.MIN_VALUE) 0 else (2_000 - (now - lastStartedAt)).coerceAtLeast(0)
+}
+
  data class UiState(
     val status: String = "请配置服务器地址和连接令牌",
     val conversation: Conversation = Conversation(),
@@ -23,7 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean
     val sessionCursor: String? = null, val pendingCount: Int = 0,
     val draftText: String = "", val draftType: String = "prompt", val outbox: OutboxEntry? = null,
     val extensionUi: ExtensionUiState = ExtensionUiState(), val commands: List<DiscoveredCommand> = emptyList(),
-    val extensionDrafts: Map<String, String> = emptyMap(), val extensionSelections: Map<String, String> = emptyMap()
+    val extensionDrafts: Map<String, String> = emptyMap(), val extensionSelections: Map<String, String> = emptyMap(),
+    val sessionName: String = "", val modelOptions: List<ModelInfo> = emptyList(), val selectedModel: ModelInfo? = null,
+    val thinkingLevel: String = "", val thinkingLevels: List<String> = emptyList(), val modelChanging: Boolean = false,
+    val usage: SessionUsage? = null, val usageLoading: Boolean = false, val usageNotice: String = "尚未读取用量",
+    val sessionQuery: String = "", val sessionSearchProject: String = "", val sessionSearchLoading: Boolean = false,
+    val sessionSearchPartial: Boolean = false, val sessionSearchReasons: List<String> = emptyList(), val sessionSearchNotice: String = "",
+    val historyBranchId: String? = null, val historyLoading: Boolean = false, val historyNotice: String = ""
 )
 class PocketViewModel(application: Application) : AndroidViewModel(application) {
     val settings = SecureSettings(application)
@@ -44,6 +63,18 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     private var receiptDeadline: Job? = null
     private var stopAfterClear: String? = null
     private var restoring = false
+    private var searchGeneration = 0
+    private var searchJob: Job? = null
+    private var historyGeneration = 0
+    private var selectionGeneration = 0
+    private var modelGeneration = 0
+    private val metadataTickets = linkedMapOf<String, RuntimeRequestIdentity>()
+    private val metadataControls = linkedMapOf<String, RuntimeRequestIdentity>()
+    private val statsRefresh = StatsRefreshCoalescer()
+    private var statsFlightId: String? = null
+    private var statsDeadline: Job? = null
+    private var statsTrailing: Job? = null
+    private var lastStatsAt = Long.MIN_VALUE
     private fun change(block: (UiState) -> UiState) { mutable.value = block(mutable.value) }
     private fun current(generation: Int) = generation == requestGeneration
     private fun beginOperation(): Int { operationGeneration++; return operationGeneration }
@@ -168,7 +199,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         requestGeneration++
         val generation = requestGeneration
         markUncertain("连接配置已改变，旧命令是否接受未知；未自动重发")
-        api.disconnect(); retry?.cancel(); sessionEpoch++
+        api.disconnect(); retry?.cancel(); sessionEpoch++; resetMetadata(); cancelSessionSearch(); historyGeneration++
         persistJob?.cancel()
         val sameConnection = normalized.host == api.config.host && normalized.token == api.config.token
         if (!sameConnection && (state.value.draftText.isNotBlank() || state.value.attachments.isNotEmpty() || state.value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN))) {
@@ -222,6 +253,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 if (!state.value.serverReachable) restoreLastSession() else connect()
             } else if (api.config.token.isNotBlank() && state.value.sessionId.isBlank()) loadProjects()
         } else {
+            resetMetadata(); cancelSessionSearch()
             markUncertain("已离开前台，尚未收到明确回执；请检查历史")
             persist()
             retry?.cancel(); api.disconnect()
@@ -274,16 +306,63 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loadSessions(projectId: String, more: Boolean = false) = run { _ ->
-        val generation = requestGeneration
-        val args = mutableListOf("projectId", projectId, "limit", "50")
-        if (more) state.value.sessionCursor?.let { args.addAll(listOf("before", it)) }
-        val result = api.rest(PocketApi.query("/api/v1/sessions", *args.toTypedArray()))
-        if (!current(generation)) return@run
-        change { it.copy(sessions = ((if (more) it.sessions else emptyList()) + result.array("sessions").mapNotNull { e -> e as? JsonObject }).distinctBy { s -> s.text("id") }.takeLast(200), sessionCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull, status = "会话列表已更新") }
+    fun cancelSessionSearch() {
+        searchGeneration++; searchJob?.cancel()
+        change { it.copy(sessionSearchLoading = false) }
+    }
+
+    fun loadSessions(projectId: String, more: Boolean = false, query: String = state.value.sessionQuery): Job {
+        cancelSessionSearch()
+        val normalized = try { SessionSearchPolicy.normalize(query) } catch (_: IllegalArgumentException) {
+            change { it.copy(sessionSearchNotice = "搜索最多 128 个字符、512 字节", sessionSearchLoading = false) }
+            return viewModelScope.launch { }
+        }
+        val previous = state.value
+        val cursor = if (more && previous.sessionSearchProject == projectId && previous.sessionQuery == normalized) previous.sessionCursor else null
+        if (more && cursor == null) return viewModelScope.launch { }
+        searchJob?.cancel()
+        val generation = ++searchGeneration
+        val configGeneration = requestGeneration
+        change { it.copy(sessionSearchProject = projectId, sessionQuery = normalized,
+            sessions = if (more) it.sessions else emptyList(), sessionCursor = if (more) cursor else null,
+            sessionSearchLoading = true, sessionSearchNotice = "正在搜索会话…",
+            sessionSearchPartial = if (more) it.sessionSearchPartial else false,
+            sessionSearchReasons = if (more) it.sessionSearchReasons else emptyList()) }
+        val job = viewModelScope.launch {
+            try {
+                val args = mutableListOf("projectId", projectId, "limit", "50", "q", normalized)
+                cursor?.let { args.addAll(listOf("before", it)) }
+                val result = api.rest(PocketApi.query("/api/v1/sessions", *args.toTypedArray()))
+                if (generation != searchGeneration || !current(configGeneration)) return@launch
+                val next = (result["nextCursor"] as? JsonPrimitive)?.contentOrNull
+                change { value ->
+                    val rows = ((if (more) value.sessions else emptyList()) + result.array("sessions").mapNotNull { it as? JsonObject })
+                        .distinctBy { it.text("id") }.takeLast(200)
+                    val partial = value.sessionSearchPartial || result.flag("partial") || result.array("partialReasons").isNotEmpty()
+                    value.copy(sessions = rows, sessionCursor = next,
+                        sessionSearchPartial = partial,
+                        sessionSearchReasons = (value.sessionSearchReasons + SessionSearchPolicy.partialReasons(result)).distinct(),
+                        sessionSearchNotice = when {
+                            rows.isNotEmpty() -> "已显示 ${rows.size} 条匹配会话" + if (next != null) "；可继续搜索" else ""
+                            next != null || partial -> "当前扫描页未找到匹配；搜索尚不完整"
+                            else -> "未找到匹配的会话"
+                        })
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (generation == searchGeneration && current(configGeneration)) change { it.copy(sessionSearchNotice =
+                    if (error is ConnectionErrors.Http && error.code == 422 && error.errorCode == "session_index_limit") SessionSearchPolicy.INDEX_LIMIT
+                    else "会话搜索未成功；请稍后重试。连接和当前草稿未更改。") }
+            } finally {
+                if (generation == searchGeneration && current(configGeneration)) change { it.copy(sessionSearchLoading = false) }
+            }
+        }
+        searchJob = job
+        return job
     }
 
     fun selectSession(projectId: String, resumeId: String? = null) = run { _ ->
+        val selection = ++selectionGeneration
         val generation = requestGeneration
         val before = state.value
         if ((projectId != before.projectId || resumeId != before.sessionId) &&
@@ -293,14 +372,23 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         }
         val result = api.rest("/api/v1/sessions", buildJsonObject { put("projectId", projectId); resumeId?.let { put("resumeSessionId", it) } })
         if (!current(generation)) return@run
+        if (selection != selectionGeneration) return@run
         val sameSession = result.text("sessionId") == state.value.sessionId && projectId == state.value.projectId
+        val latest = state.value
+        if (!sameSession && (latest.draftText.isNotBlank() || latest.attachments.isNotEmpty() || latest.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN))) {
+            change { it.copy(status = "切换期间产生了新草稿或未确认消息，未切换会话；你的输入已保留。") }
+            return@run
+        }
+        historyGeneration++; resetMetadata()
         markUncertain("会话已重新打开，旧命令是否接受未知；未自动重发")
         api.disconnect(); retry?.cancel(); sessionEpoch++
         if (!sameSession) pending.clear()
         change { it.copy(sessionId = result.text("sessionId"), projectId = projectId, conversation = Conversation(),
             draftText = if (sameSession) it.draftText else "", draftType = if (sameSession) it.draftType else "prompt",
             outbox = if (sameSession) it.outbox else null, attachments = if (sameSession) it.attachments else emptyList(),
-            pendingCount = pending.size, historyCursor = null, connected = false,
+            pendingCount = pending.size, historyCursor = null, historyBranchId = null, historyNotice = "", connected = false,
+            sessionName = if (sameSession) it.sessionName else "", selectedModel = null, model = "", modelChanging = false,
+            thinkingLevel = "", thinkingLevels = emptyList(), usage = null, usageLoading = false, usageNotice = "尚未读取用量",
             extensionUi = if (sameSession) it.extensionUi.copy(snapshotReady = false) else ExtensionUiState(supported = it.extensionUi.supported,
                 notice = if (it.extensionUi.supported) "等待会话扩展待办快照。" else ExtensionUiState().notice),
             commands = if (sameSession) it.commands else emptyList(),
@@ -326,6 +414,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun disconnected(reason: String) {
+        resetMetadata()
+        change { it.copy(selectedModel = null) }
         markUncertain("连接已断开，消息是否接受未知；请检查历史")
         change { it.copy(connected = false, status = "会话 WebSocket 已断开", diagnostic = reason) }
         if (foreground && !state.value.conversation.exited) {
@@ -363,15 +453,17 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             require(event.long("protocolVersion") == 1L) { "WebSocket 协议版本不兼容" }
             retries = 0
             change { it.copy(connected = true, serverReachable = true, status = if (pending.isEmpty()) "服务器已连接，会话实时通道已连接" else "实时通道已连接；有 ${pending.size} 个不确定命令，请检查历史", diagnostic = "WebSocket hello 已验证，协议版本 1") }
-            extensionDisconnected()
-            rpc("get_state"); rpc("get_available_models"); refreshCommands()
+            extensionDisconnected(); resetMetadata()
+            refreshMetadata(); refreshStats(); refreshCommands()
         }
+        val wasBusy = state.value.conversation.busy
         handleExtensionUi(event)
         val r = event.obj("record")
         if (r.text("type") == "response") {
             val success = (r["success"] as? JsonPrimitive)?.booleanOrNull
             if (success != null) pending.remove(r.text("id"))
             val data = r.obj("data")
+            handleMetadataResponse(r)
             val outgoing = state.value.outbox
             if (outgoing?.id == r.text("id") && outgoing.type == r.text("command") && success != null && outgoing.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) {
                 receiptDeadline?.cancel()
@@ -396,15 +488,13 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (success == true) when (r.text("command")) {
-                "get_state" -> change { it.copy(conversation = it.conversation.copy(busy = data.flag("isStreaming")), model = data.obj("model").text("id")) }
-                "get_available_models" -> change { it.copy(models = data.array("models").mapNotNull { m -> m as? JsonObject }.take(500)) }
                 "get_commands" -> change { it.copy(commands = ExtensionUiProtocol.commands(data)) }
-                "get_session_stats" -> change { it.copy(status = "会话统计：${data.toString().take(1600)}") }
-                "set_model", "set_thinking_level", "set_session_name", "compact" -> change { it.copy(status = "${r.text("command")} 已完成") }
             }
         }
+        if (r.text("type") == "bridge_incomplete") change { it.copy(status = "部分记录超过安全大小，内容未完整显示；不会自动重发或重复同步。") }
         val reduced = EventReducer.reduce(state.value.conversation, event)
         change { it.copy(conversation = reduced, connected = it.connected && !reduced.exited, status = if (reduced.exited) "Pi 进程已退出，请点击重新打开会话" else it.status) }
+        if (wasBusy && !reduced.busy && !reduced.exited) refreshStats()
         if (reduced.exited) {
             markUncertain("Pi 进程已退出，未回执消息请核对历史；未自动重发")
             retry?.cancel(); api.disconnect()
@@ -415,18 +505,56 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun resync() {
         val session = state.value.sessionId
         if (session.isBlank()) return
-        val result = api.rest(PocketApi.query("/api/v1/sessions/$session/history", "limit", "50"))
-        if (session != state.value.sessionId) return
-        change { it.copy(conversation = it.conversation.copy(rows = EventReducer.history(result.array("items")), seq = result.long("seq"), resync = false, activeMessageId = null, activeMessageRole = null), historyCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull, status = "历史已同步；不确定的提示未自动重发", diagnostic = "会话历史已从服务器重新同步") }
-        if (state.value.connected) rpc("get_state")
+        val epoch = sessionEpoch
+        val generation = ++historyGeneration
+        change { it.copy(historyLoading = true) }
+        try {
+            val result = api.rest(PocketApi.query("/api/v1/sessions/$session/history", "limit", "50"))
+            if (session != state.value.sessionId || epoch != sessionEpoch || generation != historyGeneration) return
+            if (state.value.conversation.seq > result.long("seq")) {
+                change { it.copy(historyNotice = "会话记录正在更新；本次旧快照已丢弃，请稍后同步。") }
+                return
+            }
+            val branch = (result["branchId"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() && it.content.length <= 512 }?.content
+            change { it.copy(conversation = it.conversation.copy(rows = EventReducer.history(result.array("items")), seq = result.long("seq"), resync = false, activeMessageId = null, activeMessageRole = null),
+                historyBranchId = branch, historyCursor = if (branch != null) (result["nextCursor"] as? JsonPrimitive)?.contentOrNull else null,
+                historyNotice = if (branch == null) "服务器未提供分支快照标识；更早分页不可用，请升级服务器。" else "历史已同步；分页仅限当前分支快照。",
+                status = "历史已同步；不确定的提示未自动重发", diagnostic = "会话历史已从服务器重新同步") }
+            if (state.value.connected) rpc("get_state")
+        } finally {
+            if (generation == historyGeneration && epoch == sessionEpoch) change { it.copy(historyLoading = false) }
+        }
     }
 
-    fun olderHistory() = run { _ ->
-        check(!state.value.conversation.busy) { "请等待 Pi 空闲后再浏览更早历史" }
-        val cursor = state.value.historyCursor ?: return@run
-        val session = state.value.sessionId
-        val result = api.rest(PocketApi.query("/api/v1/sessions/$session/history", "limit", "50", "before", cursor))
-        if (session == state.value.sessionId) change { it.copy(conversation = it.conversation.copy(rows = (EventReducer.history(result.array("items")) + it.conversation.rows).distinctBy { r -> r.id }.take(200)), historyCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull, status = "正在浏览更早历史；标题中的重新连接会回到最新状态") }
+    fun olderHistory(): Job = viewModelScope.launch {
+        val value = state.value
+        if (value.conversation.busy || value.historyLoading) {
+            change { it.copy(historyNotice = "请等待 Pi 空闲且历史读取结束后再浏览更早记录。") }; return@launch
+        }
+        val cursor = value.historyCursor ?: return@launch
+        val branch = value.historyBranchId ?: return@launch
+        val identity = HistoryPageIdentity(value.sessionId, sessionEpoch, historyGeneration, branch, cursor)
+        val seq = value.conversation.seq
+        change { it.copy(historyLoading = true) }
+        fun currentPage(): Boolean = identity.matches(state.value.sessionId, sessionEpoch, historyGeneration,
+            state.value.historyBranchId.orEmpty(), state.value.historyCursor.orEmpty())
+        try {
+            val result = api.rest(PocketApi.query("/api/v1/sessions/${identity.sessionId}/history", "limit", "50", "before", cursor, "branchId", branch))
+            if (!currentPage()) return@launch
+            if (!identity.acceptsResponse(result) || state.value.conversation.seq != seq || state.value.conversation.busy) {
+                change { it.copy(historyCursor = null, historyNotice = "会话分支或记录已变化，未合并旧页；请同步最新记录。") }
+                return@launch
+            }
+            change { it.copy(conversation = it.conversation.copy(rows = EventReducer.boundedRows((EventReducer.history(result.array("items")) + it.conversation.rows).distinctBy { row -> row.id }.take(200))),
+                historyCursor = (result["nextCursor"] as? JsonPrimitive)?.contentOrNull,
+                historyNotice = "正在浏览更早历史；同步记录可回到最新状态。") }
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            if (currentPage()) change { it.copy(historyCursor = if (error is ConnectionErrors.Http && error.code == 409) null else it.historyCursor,
+                historyNotice = if (error is ConnectionErrors.Http && error.code == 409) "会话分支或记录已变化，未合并旧页；请同步最新记录。" else "更早记录读取失败；当前记录与草稿未改变。") }
+        } finally {
+            if (identity.epoch == sessionEpoch && identity.generation == historyGeneration) change { it.copy(historyLoading = false) }
+        }
     }
 
     private fun extensionDisconnected() {
@@ -536,8 +664,163 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         return send("/$name" + if (args.isBlank()) "" else " ${args.trim()}", "prompt")
     }
 
-    fun rpc(type: String, fields: JsonObject = buildJsonObject {}, attachments: List<String> = emptyList()): Boolean =
-        sendRpc(type, fields, attachments)
+    private val metadataReads = setOf("get_state", "get_available_models", "get_available_thinking_levels")
+
+    private fun resetMetadata() {
+        modelGeneration++
+        metadataTickets.clear(); metadataControls.clear()
+        statsDeadline?.cancel(); statsTrailing?.cancel()
+        statsFlightId = null; lastStatsAt = Long.MIN_VALUE; statsRefresh.reset()
+        change { it.copy(usageLoading = false, modelChanging = false, thinkingLevels = emptyList()) }
+    }
+
+    private fun requestMetadata(type: String): Boolean {
+        if (!state.value.connected || (type == "get_state" && state.value.modelChanging)) return false
+        // One latest read per kind: replayed/late replies cannot overwrite newer metadata.
+        metadataTickets.entries.removeAll { it.value.type == type }
+        val id = java.util.UUID.randomUUID().toString()
+        metadataTickets[id] = RuntimeRequestIdentity(id, type, sessionEpoch, modelGeneration)
+        val sent = sendRpc(type, id = id)
+        if (!sent) metadataTickets.remove(id)
+        return sent
+    }
+
+    fun refreshMetadata() {
+        requestMetadata("get_state"); requestMetadata("get_available_models")
+    }
+
+    private fun finishStatsFlight(id: String) {
+        if (statsFlightId != id) return
+        statsFlightId = null; statsDeadline?.cancel(); statsDeadline = null
+        if (statsRefresh.takePending()) {
+            // Always re-enter the same throttle, including timeout and proven local refusal.
+            // Launch instead of recursively retrying sendRpc on its failure stack.
+            statsTrailing?.cancel()
+            statsTrailing = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                yield()
+                statsTrailing = null
+                refreshStats()
+            }
+            statsTrailing?.start()
+        }
+    }
+
+    fun refreshStats() {
+        if (!state.value.connected || !statsRefresh.request(statsFlightId != null)) return
+        val now = System.nanoTime() / 1_000_000
+        val remaining = statsRefresh.remainingDelay(lastStatsAt, now)
+        if (remaining > 0) {
+            if (statsTrailing?.isActive != true) statsTrailing = viewModelScope.launch {
+                delay(remaining); statsTrailing = null; refreshStats()
+            }
+            return
+        }
+        statsTrailing?.cancel(); statsTrailing = null
+        val id = java.util.UUID.randomUUID().toString()
+        statsFlightId = id; lastStatsAt = now
+        metadataTickets[id] = RuntimeRequestIdentity(id, "get_session_stats", sessionEpoch, modelGeneration)
+        change { it.copy(usageLoading = true, usageNotice = "正在读取累计用量…") }
+        if (!sendRpc("get_session_stats", id = id)) {
+            metadataTickets.remove(id)
+            change { it.copy(usageLoading = false, usageNotice = "用量未读取成功；可手动刷新。") }
+            finishStatsFlight(id)
+            return
+        }
+        statsDeadline?.cancel()
+        statsDeadline = viewModelScope.launch {
+            delay(15_000)
+            if (statsFlightId == id) {
+                metadataTickets.remove(id)
+                change { it.copy(usageLoading = false, usageNotice = "用量读取超时；保留上次结果，可手动刷新。") }
+                finishStatsFlight(id)
+            }
+        }
+    }
+
+    fun setModel(model: ModelInfo): Boolean {
+        if (state.value.modelChanging || state.value.modelOptions.none { it.key == model.key }) return false
+        modelGeneration++
+        change { it.copy(modelChanging = true, selectedModel = null, thinkingLevels = emptyList(), thinkingLevel = "", status = "正在切换模型；附件已保留。") }
+        return metadataControl("set_model", buildJsonObject { put("provider", model.provider); put("modelId", model.id) })
+    }
+
+    fun setThinkingLevel(level: String): Boolean {
+        val value = state.value
+        if (value.modelChanging || level !in value.thinkingLevels) return false
+        return metadataControl("set_thinking_level", buildJsonObject { put("level", level) })
+    }
+
+    private fun metadataControl(type: String, fields: JsonObject): Boolean {
+        if (type != "set_model" && state.value.modelChanging) return false
+        val id = java.util.UUID.randomUUID().toString()
+        metadataControls[id] = RuntimeRequestIdentity(id, type, sessionEpoch, modelGeneration)
+        val sent = sendRpc(type, fields, id = id)
+        if (!sent) {
+            metadataControls.remove(id)
+            change { it.copy(modelChanging = false) }
+        }
+        return sent
+    }
+
+    private fun handleMetadataResponse(response: JsonObject) {
+        val id = response.text("id")
+        val command = response.text("command")
+        val success = (response["success"] as? JsonPrimitive)?.booleanOrNull ?: return
+        val control = metadataControls[id]
+        if (control != null && control.type == command) {
+            metadataControls.remove(id)
+            if (!control.accepts(response, sessionEpoch, modelGeneration)) return
+            change { it.copy(modelChanging = false, status = if (success) "会话设置已更新" else "会话设置未成功；当前草稿和附件已保留。") }
+            requestMetadata("get_state")
+            if (command == "compact") refreshStats()
+            return
+        }
+        val ticket = metadataTickets[id] ?: return
+        if (!ticket.accepts(response, sessionEpoch, modelGeneration, modelBound = command !in setOf("get_session_stats", "get_available_models"))) return
+        metadataTickets.remove(id)
+        if (command == "get_session_stats") {
+            if (statsFlightId != id) return
+            change { it.copy(usageLoading = false, usage = if (success) StatsMetadata.parse(response.obj("data")) else it.usage,
+                usageNotice = if (success) "全会话累计用量；不是当前上下文大小。" else "用量读取失败；保留上次结果，可手动刷新。") }
+            finishStatsFlight(id)
+            return
+        }
+        if (!success) {
+            if (command == "get_available_thinking_levels") change { it.copy(thinkingLevels = emptyList(), status = "服务器未提供可用思考档位；不会猜测或自动设置。") }
+            return
+        }
+        val data = response.obj("data")
+        when (command) {
+            "get_state" -> {
+                val model = ModelMetadata.parse(data.obj("model"))
+                if (model?.key != state.value.selectedModel?.key) {
+                    modelGeneration++
+                    change { it.copy(thinkingLevels = emptyList()) }
+                }
+                val name = (data["sessionName"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.take(1024).orEmpty()
+                val level = data.text("thinkingLevel").takeIf { it in ModelMetadata.thinkingNames }.orEmpty()
+                change { it.copy(conversation = it.conversation.copy(busy = data.flag("isStreaming")),
+                    selectedModel = model, model = model?.id.orEmpty(), sessionName = name, thinkingLevel = level, modelChanging = false) }
+                requestMetadata("get_available_thinking_levels")
+            }
+            "get_available_models" -> {
+                val models = ModelMetadata.models(data)
+                change { it.copy(modelOptions = models, models = models.map { model -> buildJsonObject {
+                    put("id", model.id); put("provider", model.provider); put("name", model.name)
+                } }) }
+            }
+            "get_available_thinking_levels" -> change { it.copy(thinkingLevels = ModelMetadata.levels(data)) }
+        }
+    }
+
+    fun rpc(type: String, fields: JsonObject = buildJsonObject {}, attachments: List<String> = emptyList()): Boolean = when (type) {
+        in metadataReads -> requestMetadata(type)
+        "get_session_stats" -> { refreshStats(); state.value.connected }
+        "set_model" -> state.value.modelOptions.firstOrNull { it.provider == fields.text("provider") && it.id == fields.text("modelId") }?.let(::setModel) ?: false
+        "set_thinking_level" -> setThinkingLevel(fields.text("level"))
+        "set_session_name", "compact" -> metadataControl(type, fields)
+        else -> sendRpc(type, fields, attachments)
+    }
 
     private fun sendRpc(type: String, fields: JsonObject = buildJsonObject {}, attachments: List<String> = emptyList(), id: String = java.util.UUID.randomUUID().toString()): Boolean {
         return try {
@@ -555,6 +838,10 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         if (before.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) {
             change { it.copy(status = "请先等待回执，或同步历史并核对发送箱；不会重复发送") }
             return false
+        }
+        if (before.attachments.isNotEmpty()) {
+            val reason = ModelMetadata.imageBlockReason(before.selectedModel, before.modelChanging)
+            if (reason != null) { change { it.copy(status = reason) }; return false }
         }
         val effectiveType = if (type == "prompt" && before.conversation.busy) "steer" else type
         if (effectiveType !in setOf("prompt", "steer", "follow_up")) return false
@@ -596,7 +883,14 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun imageAllowed(): Boolean {
+        val reason = ModelMetadata.imageBlockReason(state.value.selectedModel, state.value.modelChanging)
+        if (reason != null) change { it.copy(status = reason) }
+        return reason == null
+    }
+
     fun attach(uri: Uri) = run { _ ->
+        if (!imageAllowed()) return@run
         check(state.value.outbox?.status !in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) { "请先处理发送箱中的未确认消息" }
         check(!state.value.uploading) { "请等待图片上传完成" }
         check(state.value.attachments.size < AttachmentBudget.MAX_IMAGES) { "每条提示最多四张图片" }
@@ -614,9 +908,11 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 try { val out = java.io.ByteArrayOutputStream(); bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out); require(out.size() <= 4 * 1024 * 1024) { "图片仍超过 4 MiB 限制" }; out.toByteArray() } finally { bitmap.recycle() }
             }
             check(epoch == sessionEpoch) { "会话已改变，图片未附加" }
+            if (!imageAllowed()) return@run
             AttachmentBudget.validate(state.value.attachments.map { it.size } + bytes.size.toLong())
             val attachment = api.upload(bytes)
             check(epoch == sessionEpoch) { "会话已改变，已上传图片未附加" }
+            if (!imageAllowed()) return@run
             require(attachment.long("size") == bytes.size.toLong() && attachment.text("id").isNotBlank()) { "服务器图片元数据不匹配" }
             val image = PendingImage(attachment.text("id"), attachment.long("size"))
             AttachmentBudget.validate(state.value.attachments.map { it.size } + image.size)
@@ -629,5 +925,5 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) return
         change { it.copy(attachments = emptyList()) }; persist()
     }
-    override fun onCleared() { retry?.cancel(); persistJob?.cancel(); receiptDeadline?.cancel(); events.close(); updates.close(); api.close() }
+    override fun onCleared() { retry?.cancel(); persistJob?.cancel(); receiptDeadline?.cancel(); searchJob?.cancel(); statsDeadline?.cancel(); statsTrailing?.cancel(); events.close(); updates.close(); api.close() }
 }
