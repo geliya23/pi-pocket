@@ -32,7 +32,12 @@ source = pathlib.Path('app/build/outputs/connected_android_test_additional_outpu
 # Failure PNGs can never satisfy the ten required business screenshots.
 files = [path for path in source.rglob('*.png') if 'failure-diagnostics' not in path.parts]
 for index, directory in enumerate(source.rglob('failure-diagnostics')):
-    shutil.copytree(directory, pathlib.Path('app/build/outputs/androidTest-results/failure-diagnostics/instrumentation') / str(index), dirs_exist_ok=True)
+    destination = pathlib.Path('app/build/outputs/androidTest-results/failure-diagnostics/instrumentation') / str(index)
+    for evidence in directory.rglob('*'):
+        if evidence.is_file():
+            target = destination / evidence.relative_to(directory)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(evidence, target)
 for path in files:
     shutil.copy2(path, pathlib.Path(sys.argv[1]) / path.name)
 print('Collected actual Android screenshots:', len(files))
