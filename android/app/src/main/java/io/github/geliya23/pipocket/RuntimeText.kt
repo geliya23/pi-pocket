@@ -13,7 +13,7 @@ object RuntimeText {
             reason == "aborted" || reason == "cancelled" || reason == "canceled" -> "回复已停止。"
             reason == "length" -> "回复因长度限制提前结束。"
             reason == "deferred" -> "回复已暂缓，请稍后继续。"
-            reason == "error" && error.containsAny("auth", "unauthor", "forbidden", "401", "403", "token", "api key") ->
+            reason == "error" && error.containsAny("auth", "unauthor", "forbidden", "401", "403", "invalid api key", "api key invalid") ->
                 "提供商认证失败，请检查连接配置。"
             reason == "error" && error.containsAny("quota", "billing", "credit", "rate limit", "429") ->
                 "提供商额度或频率受限，请稍后重试。"

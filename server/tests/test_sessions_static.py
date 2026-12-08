@@ -40,7 +40,7 @@ class SessionSourceInvariants(unittest.TestCase):
         self.assertIn("file.take(MAX_SESSION_NAME_SCAN as u64)", NAMES)
         self.assertIn("frame(&mut reader, MAX_FRAME)", NAMES)
         self.assertIn('raw.ends_with(b"\\n")', NAMES)
-        self.assertIn("metadata_name.or(first_user)", NAMES)
+        self.assertRegex(NAMES, r"metadata_name\s*\.or\(first_user\)")
         self.assertIn("ch.is_whitespace() || ch.is_control()", STORAGE)
         self.assertIn("name.get(name.len() - 36..)?", STORAGE)
 

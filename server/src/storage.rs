@@ -74,12 +74,16 @@ fn bounded_name(raw: &str) -> Option<String> {
             continue;
         }
         if space {
-            if count == MAX_SESSION_NAME { break; }
+            if count == MAX_SESSION_NAME {
+                break;
+            }
             name.push(' ');
             count += 1;
             space = false;
         }
-        if count == MAX_SESSION_NAME { break; }
+        if count == MAX_SESSION_NAME {
+            break;
+        }
         name.push(ch);
         count += 1;
     }
@@ -94,7 +98,9 @@ fn text_content(message: &Value) -> Option<String> {
     }
     content.as_array()?.iter().find_map(|part| {
         if part.get("type").and_then(Value::as_str) == Some("text") {
-            part.get("text").and_then(Value::as_str).and_then(bounded_name)
+            part.get("text")
+                .and_then(Value::as_str)
+                .and_then(bounded_name)
         } else {
             None
         }
@@ -113,8 +119,12 @@ async fn session_name(path: &Path, fallback: &str) -> String {
         match frame(&mut reader, MAX_FRAME).await {
             Ok(Frame::Data(raw)) => {
                 // Ignore a partial trailing write or prefix truncated by the scan budget.
-                if !raw.ends_with(b"\n") { continue; }
-                let Ok(value) = serde_json::from_slice::<Value>(&raw) else { continue; };
+                if !raw.ends_with(b"\n") {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
+                    continue;
+                };
                 match value.get("type").and_then(Value::as_str) {
                     Some("session_info") => {
                         // Empty Pi metadata names explicitly clear the title.
@@ -122,8 +132,9 @@ async fn session_name(path: &Path, fallback: &str) -> String {
                             metadata_name = bounded_name(name);
                         }
                     }
-                    Some("message") if first_user.is_none()
-                        && value["message"]["role"] == "user" => {
+                    Some("message")
+                        if first_user.is_none() && value["message"]["role"] == "user" =>
+                    {
                         first_user = text_content(&value["message"]);
                     }
                     _ => {}
@@ -133,7 +144,9 @@ async fn session_name(path: &Path, fallback: &str) -> String {
             Ok(Frame::Eof) | Err(_) => break,
         }
     }
-    metadata_name.or(first_user).unwrap_or_else(|| fallback.to_owned())
+    metadata_name
+        .or(first_user)
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn filename_id(path: &Path) -> Option<String> {
@@ -207,7 +220,9 @@ pub async fn paged_sessions(
         Err(e) => return Err(e.into()),
     };
     while let Some(dir) = entries.as_mut() {
-        let Some(entry) = dir.next_entry().await? else { break; };
+        let Some(entry) = dir.next_entry().await? else {
+            break;
+        };
         if !entry.file_type().await?.is_file()
             || entry.path().extension().and_then(|s| s.to_str()) != Some("jsonl")
         {
@@ -240,14 +255,17 @@ pub async fn paged_sessions(
     if let Some(active) = active.filter(|_| !active_on_disk) {
         let key = format!("{}/{}", active.updated, active.id);
         if boundary.as_ref().is_none_or(|b| key < *b) {
-            rows.push((key, SessionFile {
-                id: active.id.clone(),
-                project: project.into(),
-                // Never derive a filesystem selector from synthetic metadata.
-                path: PathBuf::new(),
-                name: "New session".into(),
-                updated: active.updated.clone(),
-            }));
+            rows.push((
+                key,
+                SessionFile {
+                    id: active.id.clone(),
+                    project: project.into(),
+                    // Never derive a filesystem selector from synthetic metadata.
+                    path: PathBuf::new(),
+                    name: "New session".into(),
+                    updated: active.updated.clone(),
+                },
+            ));
             rows.sort_by(|a, b| b.0.cmp(&a.0));
         }
     }
@@ -336,7 +354,8 @@ mod tests {
                 {"id":"a", "name":"A", "path":root},
                 {"id":"b", "name":"B", "path":root}
             ]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn active(project: &str) -> ActiveSession {
@@ -352,13 +371,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let active = active("a");
-        let own = paged_sessions(&config, "a", None, 50, Some(&active)).await.unwrap();
+        let own = paged_sessions(&config, "a", None, 50, Some(&active))
+            .await
+            .unwrap();
         assert_eq!(own["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(own["sessions"][0]["id"], active.id);
         assert_eq!(own["sessions"][0]["active"], true);
         assert_eq!(own["sessions"][0]["name"], "New session");
         assert_eq!(own["sessions"][0]["updatedAt"], active.updated);
-        let other = paged_sessions(&config, "b", None, 50, Some(&active)).await.unwrap();
+        let other = paged_sessions(&config, "b", None, 50, Some(&active))
+            .await
+            .unwrap();
         assert!(other["sessions"].as_array().unwrap().is_empty());
         let exited = paged_sessions(&config, "a", None, 50, None).await.unwrap();
         assert!(exited["sessions"].as_array().unwrap().is_empty());
@@ -371,13 +394,26 @@ mod tests {
         let config = config(dir.path());
         let active = active("a");
         for project in ["a", "b"] {
-            tokio::fs::create_dir_all(config.sessions_dir(project)).await.unwrap();
-            tokio::fs::write(config.sessions_dir(project).join(format!("{}.jsonl", active.id)), b"").await.unwrap();
+            tokio::fs::create_dir_all(config.sessions_dir(project))
+                .await
+                .unwrap();
+            tokio::fs::write(
+                config
+                    .sessions_dir(project)
+                    .join(format!("{}.jsonl", active.id)),
+                b"",
+            )
+            .await
+            .unwrap();
         }
-        let own = paged_sessions(&config, "a", None, 50, Some(&active)).await.unwrap();
+        let own = paged_sessions(&config, "a", None, 50, Some(&active))
+            .await
+            .unwrap();
         assert_eq!(own["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(own["sessions"][0]["active"], true);
-        let other = paged_sessions(&config, "b", None, 50, Some(&active)).await.unwrap();
+        let other = paged_sessions(&config, "b", None, 50, Some(&active))
+            .await
+            .unwrap();
         assert_eq!(other["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(other["sessions"][0]["active"], false);
     }
@@ -387,13 +423,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let active = active("a");
-        tokio::fs::create_dir_all(config.sessions_dir("a")).await.unwrap();
+        tokio::fs::create_dir_all(config.sessions_dir("a"))
+            .await
+            .unwrap();
         let id = "00000000-0000-4000-8000-000000000002";
-        tokio::fs::write(config.sessions_dir("a").join(format!("{id}.jsonl")), b"").await.unwrap();
-        let first = paged_sessions(&config, "a", None, 1, Some(&active)).await.unwrap();
+        tokio::fs::write(config.sessions_dir("a").join(format!("{id}.jsonl")), b"")
+            .await
+            .unwrap();
+        let first = paged_sessions(&config, "a", None, 1, Some(&active))
+            .await
+            .unwrap();
         assert_eq!(first["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(first["sessions"][0]["id"], active.id);
-        let second = paged_sessions(&config, "a", first["nextCursor"].as_str(), 1, Some(&active)).await.unwrap();
+        let second = paged_sessions(&config, "a", first["nextCursor"].as_str(), 1, Some(&active))
+            .await
+            .unwrap();
         assert_eq!(second["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(second["sessions"][0]["id"], id);
         assert_eq!(second["nextCursor"], Value::Null);
@@ -406,17 +450,29 @@ mod tests {
         let user = json!({"type":"message", "message":{"role":"user", "content":[
             {"type":"image", "data":"do not expose"},
             {"type":"text", "text":"  First\n user\ttext  "}
-        ]}}).to_string();
-        tokio::fs::write(&path, format!("not json\n{user}\n")).await.unwrap();
+        ]}})
+        .to_string();
+        tokio::fs::write(&path, format!("not json\n{user}\n"))
+            .await
+            .unwrap();
         assert_eq!(session_name(&path, "fallback").await, "First user text");
         let metadata = json!({"type":"session_info", "name":"名".repeat(200)}).to_string();
-        tokio::fs::write(&path, format!("{user}\n{metadata}\n")).await.unwrap();
-        assert_eq!(session_name(&path, "fallback").await.chars().count(), MAX_SESSION_NAME);
+        tokio::fs::write(&path, format!("{user}\n{metadata}\n"))
+            .await
+            .unwrap();
+        assert_eq!(
+            session_name(&path, "fallback").await.chars().count(),
+            MAX_SESSION_NAME
+        );
         let clear = json!({"type":"session_info", "name":"  "}).to_string();
-        tokio::fs::write(&path, format!("{user}\n{metadata}\n{clear}\n")).await.unwrap();
+        tokio::fs::write(&path, format!("{user}\n{metadata}\n{clear}\n"))
+            .await
+            .unwrap();
         assert_eq!(session_name(&path, "fallback").await, "First user text");
         // An incomplete final line cannot override complete metadata.
-        tokio::fs::write(&path, format!("{user}\n{metadata}")).await.unwrap();
+        tokio::fs::write(&path, format!("{user}\n{metadata}"))
+            .await
+            .unwrap();
         assert_eq!(session_name(&path, "fallback").await, "First user text");
         assert_eq!(bounded_name("a\u{1b}\nb"), Some("a b".into()));
         assert!(filename_id(Path::new(&format!("a{}.jsonl", "界".repeat(12)))).is_none());
@@ -428,10 +484,14 @@ mod tests {
         let path = dir.path().join("session.jsonl");
         let metadata = json!({"type":"session_info", "name":"Safe title"}).to_string();
         let oversized = "x".repeat(MAX_FRAME + 1);
-        tokio::fs::write(&path, format!("{oversized}\n{metadata}\n")).await.unwrap();
+        tokio::fs::write(&path, format!("{oversized}\n{metadata}\n"))
+            .await
+            .unwrap();
         assert_eq!(session_name(&path, "fallback").await, "Safe title");
         let beyond_budget = "x".repeat(MAX_SESSION_NAME_SCAN);
-        tokio::fs::write(&path, format!("{beyond_budget}\n{metadata}\n")).await.unwrap();
+        tokio::fs::write(&path, format!("{beyond_budget}\n{metadata}\n"))
+            .await
+            .unwrap();
         assert_eq!(session_name(&path, "fallback").await, "fallback");
     }
 

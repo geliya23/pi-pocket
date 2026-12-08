@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from android/ via android-emulator-runner. AGP copies additional test output
-# before UTP removes the APKs. A green run must include all six actual PNGs.
+# before UTP removes the APKs. A green run must include visual and runtime fixture PNGs.
 set -u
 set +e
 
@@ -16,8 +16,12 @@ files = list(source.rglob('*.png'))
 for path in files:
     shutil.copy2(path, pathlib.Path(sys.argv[1]) / path.name)
 print('Collected actual Android screenshots:', len(files))
-if len(files) < 6:
-    raise SystemExit('Expected all six Android screenshots; refusing false-positive visual acceptance')
+if len(files) < 8:
+    raise SystemExit('Expected six visual and two runtime screenshots; refusing false-positive acceptance')
+required = {'01-runtime-fixture-chat.png', '02-runtime-fixture-errors-uncertain.png'}
+missing = required - {path.name for path in files}
+if missing:
+    raise SystemExit('Missing runtime acceptance screenshots: ' + ', '.join(sorted(missing)))
 PY
 collection_status=$?
 if [ "$status" -ne 0 ]; then exit "$status"; fi

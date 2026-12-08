@@ -154,6 +154,10 @@ class RuntimeAcceptanceTest {
             waitText("发送回执")
             device.findObject(By.text("我已核对，恢复草稿")).click()
             stateUntil("explicit history acknowledgment restores editable draft") { it.outbox == null && it.draftText == "桥接写入不确定" }
+            // StateFlow can update before the dialog window is removed from accessibility.
+            assertTrue("Recovery dialog must close", device.wait(Until.gone(By.text("我已核对，恢复草稿")), 8_000))
+            waitRes("prompt")
+            assertTrue("Recovered editor must be unlocked", device.wait(Until.hasObject(By.res(context.packageName, "prompt").enabled(true)), 8_000))
             device.findObject(By.res(context.packageName, "prompt")).text = ""
             stateUntil("cleared uncertain draft") { it.draftText.isEmpty() }
 
