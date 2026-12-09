@@ -27,6 +27,7 @@ internal class StatsRefreshCoalescer {
 
  data class UiState(
     val status: String = "请配置服务器地址和连接令牌",
+    val configured: Boolean = false, val connectionConnecting: Boolean = false, val issue: UiIssue? = null,
     val conversation: Conversation = Conversation(),
     val projects: List<JsonObject> = emptyList(), val sessions: List<JsonObject> = emptyList(),
     val sessionId: String = "", val projectId: String = "", val connected: Boolean = false,
@@ -43,7 +44,24 @@ internal class StatsRefreshCoalescer {
     val sessionQuery: String = "", val sessionSearchProject: String = "", val sessionSearchLoading: Boolean = false,
     val sessionSearchPartial: Boolean = false, val sessionSearchReasons: List<String> = emptyList(), val sessionSearchNotice: String = "",
     val historyBranchId: String? = null, val historyLoading: Boolean = false, val historyNotice: String = ""
-)
+) {
+    /** Status is a transient notice only. Persistent UI health is derived from independent facts. */
+    val presentation: UiPresentation get() {
+        val locked = outbox?.unresolved == true
+        val canSend = connected && !conversation.exited && !uploading && !locked && pendingCount < 32
+        return UiPresentation(
+            connection = when { !configured -> ConnectionPresentation.NOT_CONFIGURED; connected -> ConnectionPresentation.CONNECTED
+                connectionConnecting -> ConnectionPresentation.CONNECTING; else -> ConnectionPresentation.DISCONNECTED },
+            task = when { sessionId.isBlank() -> TaskPresentation.NO_SESSION; conversation.exited -> TaskPresentation.EXITED
+                conversation.busy -> TaskPresentation.RUNNING; else -> TaskPresentation.IDLE },
+            delivery = outbox?.status?.let { DeliveryPresentation.valueOf(it.name) } ?: DeliveryPresentation.NONE,
+            canSendNow = canSend, canSendAfterCurrent = canSend,
+            canSwitchSession = !SendPolicy.blocksSwitch(outbox, pendingCount, uploading),
+            canResolveAsAlreadyReceived = outbox?.status == OutboxStatus.UNCERTAIN,
+            canRestoreAfterReview = outbox?.canRestoreAfterReview == true,
+            composerLocked = locked, pendingCommands = pendingCount, issue = issue)
+    }
+}
 class PocketViewModel(application: Application) : AndroidViewModel(application) {
     val settings = SecureSettings(application)
     val api = PocketApi()
@@ -60,6 +78,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
     private var operationGeneration = 0
     private val pending = linkedSetOf<String>()
     private var persistJob: Job? = null
+    private val drafts = DraftStore()
     private var receiptDeadline: Job? = null
     private var stopAfterClear: String? = null
     private var restoring = false
@@ -84,10 +103,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         try {
             val saved = settings.loadBundle()
             api.config = saved.config
+            saved.drafts.forEach(drafts::put)
             val outbox = saved.session.outbox?.let { OutboxEntry.from(it) }?.let {
                 if (it.status == OutboxStatus.SENDING) it.copy(status = OutboxStatus.UNCERTAIN, reason = "应用曾退出，尚未收到明确回执；请检查历史") else it
             }
             change { it.copy(
+                configured = saved.config.token.isNotBlank(),
                 projectId = saved.session.projectId, sessionId = saved.session.sessionId,
                 draftText = saved.session.draftText, draftType = saved.session.draftType,
                 attachments = saved.session.draftAttachments, outbox = outbox,
@@ -125,17 +146,19 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         persistJob?.cancel()
         val config = api.config
         val saved = snapshot()
+        drafts.put(saved)
+        val savedDrafts = drafts.all()
         if (config.token.isBlank()) return
         persistJob = viewModelScope.launch {
             if (debounce) delay(250)
-            try { settings.save(config, saved) }
+            try { settings.save(config, saved, savedDrafts) }
             catch (e: Exception) { error(e) }
         }
     }
 
     fun updateDraft(text: String, type: String? = null) {
         if (state.value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) return
-        change { it.copy(draftText = text.take(256 * 1024), draftType = type ?: it.draftType) }
+        change { it.copy(draftText = text.take(256 * 1024), draftType = type?.takeIf { candidate -> candidate in SendPolicy.types } ?: it.draftType) }
         persist(debounce = true)
     }
 
@@ -149,18 +172,42 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         persist()
     }
 
+    /** For proven rejection only. Uncertain delivery requires the explicit review action below. */
     fun restoreOutboxDraft() {
-        val outbox = state.value.outbox ?: return
-        if (outbox.status == OutboxStatus.ACCEPTED) {
-            change { it.copy(status = "该消息已被 Pi 接受，不恢复为待发送草稿，避免重复执行") }
-            return
-        }
-        if (outbox.status == OutboxStatus.SENDING || outbox.status == OutboxStatus.UNCERTAIN) {
-            change { it.copy(status = "请先同步历史并确认未回执指令；不会自动重发") }
-            return
-        }
-        change { it.copy(draftText = outbox.text, draftType = outbox.type, attachments = outbox.pendingImages(), outbox = null, status = "已恢复草稿；请检查后手动发送") }
+        if (state.value.outbox?.status == OutboxStatus.REJECTED) restoreAfterReview()
+        else recoveryBlocked("请先核对历史：已收到的消息不能恢复；不确定消息须明确确认未收到。")
+    }
+
+    /** Call only after the user explicitly confirms that history shows this instruction was received. */
+    fun resolveAsAlreadyReceived(): Boolean {
+        val box = state.value.outbox ?: return false
+        if (box.status != OutboxStatus.UNCERTAIN) return false
+        receiptDeadline?.cancel()
+        pending.remove(box.id) // Other pending controls still belong to this session.
+        change { it.copy(outbox = box.resolveAsAlreadyReceived(), pendingCount = pending.size,
+            draftText = "", attachments = emptyList(), issue = null,
+            status = "已标记为收到；不会恢复草稿或重发。这不代表服务器任务已完成。") }
         persist()
+        return true
+    }
+
+    /** User reviewed history and explicitly confirmed NOT received; never call this for accepted work. */
+    fun restoreAfterReview(): Boolean {
+        val box = state.value.outbox ?: return false
+        if (!box.canRestoreAfterReview) {
+            recoveryBlocked("消息仍等待回执，或已确认收到；不能恢复或重发。")
+            return false
+        }
+        receiptDeadline?.cancel()
+        pending.remove(box.id)
+        change { it.copy(draftText = box.text, draftType = box.draftType, attachments = box.pendingImages(),
+            outbox = null, pendingCount = pending.size, issue = null, status = "已按核对结果恢复为草稿；尚未发送，请检查后手动发送。") }
+        persist()
+        return true
+    }
+
+    private fun recoveryBlocked(message: String) {
+        change { it.copy(issue = UiIssue(UiIssueCode.RESTORE_NOT_ALLOWED, message), status = message) }
     }
 
     fun reopenSession() {
@@ -192,31 +239,61 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Saves only a validated, normalized config. Validation is deliberately synchronous and not swallowed. */
-    fun save(config: ConnectionConfig): Job {
+    /** The settings form closes only for Saved; preflight/storage failure leaves the old session intact. */
+    fun save(config: ConnectionConfig, onComplete: ((SaveConnectionResult) -> Unit)? = null): Job =
+        viewModelScope.launch { val result = saveConnection(config); onComplete?.invoke(result) }
+
+    suspend fun saveConnection(config: ConnectionConfig): SaveConnectionResult {
         val normalized = SecureSettings.normalize(config)
-        SecureSettings.validateConfig(normalized)
+        try { SecureSettings.validateConfig(normalized) }
+        catch (e: Exception) { return saveFailed(e) }
+        val before = state.value
+        val configured = api.config.token.isNotBlank()
+        val sameConnection = normalized.host == api.config.host && normalized.token == api.config.token
+        drafts.put(snapshot())
+        val unresolved = before.outbox?.unresolved == true || pending.isNotEmpty() || before.uploading
+        if (SendPolicy.blocksConnectionChange(configured, sameConnection, drafts.hasContent(), unresolved)) {
+            val issue = UiIssue(UiIssueCode.CONNECTION_HAS_DRAFTS,
+                "旧连接仍有草稿、附件或未确认命令；请先处理，再更换服务器或令牌。现有连接未断开。")
+            change { it.copy(issue = issue, status = issue.message) }
+            return SaveConnectionResult.Blocked(issue)
+        }
+        // A pre-configuration draft is not an old-server draft: keep it for the first selected session.
+        val saved = if (sameConnection || !configured) snapshot().let { value ->
+            value.copy(outbox = value.outbox?.let { OutboxEntry.from(it)?.uncertain("连接配置已保存，旧命令是否接受未知；未自动重发")?.persisted() })
+        } else PersistedSession()
+        val savedDrafts = if (sameConnection || !configured) drafts.all().filterNot {
+            it.projectId == saved.projectId && it.sessionId == saved.sessionId
+        } + saved else emptyList()
+        // Commit before changing generations, disconnecting or replacing in-memory configuration.
+        persistJob?.cancel()
+        try { settings.save(normalized, saved, savedDrafts) }
+        catch (e: Exception) { return saveFailed(e) }
         requestGeneration++
         val generation = requestGeneration
-        markUncertain("连接配置已改变，旧命令是否接受未知；未自动重发")
         api.disconnect(); retry?.cancel(); sessionEpoch++; resetMetadata(); cancelSessionSearch(); historyGeneration++
-        persistJob?.cancel()
-        val sameConnection = normalized.host == api.config.host && normalized.token == api.config.token
-        if (!sameConnection && (state.value.draftText.isNotBlank() || state.value.attachments.isNotEmpty() || state.value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN))) {
-            change { it.copy(connected = false, status = "当前连接仍有草稿或未确认消息；请先处理发送箱并清除草稿，再更换服务器或令牌") }
-            return viewModelScope.launch { }
+        extensionDisconnected(); receiptDeadline?.cancel(); stopAfterClear = null
+        api.config = normalized
+        drafts.clear(); savedDrafts.forEach(drafts::put)
+        if (!sameConnection) pending.clear() // Preflight proved that no unresolved old-server commands exist.
+        change {
+            if (sameConnection || !configured) it.copy(configured = true, connected = false, connectionConnecting = false,
+                outbox = saved.outbox?.let { box -> OutboxEntry.from(box) }, issue = null, pendingCount = pending.size,
+                status = "配置已保存，正在检查服务器")
+            else UiState(configured = true, status = "配置已保存，正在检查服务器", diagnostic = "已保存 HTTPS 地址和令牌（令牌不会显示）")
         }
-        val saved = if (sameConnection) snapshot() else PersistedSession()
-        return run { _ ->
-            settings.save(normalized, saved)
-            if (!current(generation)) return@run
-            if (!sameConnection) pending.clear()
-            api.config = normalized
-            change { if (sameConnection) it.copy(connected = false, status = "配置已保存，正在检查服务器") else UiState(status = "配置已保存，正在检查服务器", diagnostic = "已保存 HTTPS 地址和令牌（令牌不会显示）") }
-            loadProjects().join()
-            if (sameConnection && state.value.sessionId.isNotBlank()) restoreLastSession()
-        }
+        loadProjects().join()
+        if (current(generation) && sameConnection && state.value.sessionId.isNotBlank()) restoreLastSession()
+        return SaveConnectionResult.Saved
     }
+
+    private fun saveFailed(error: Exception): SaveConnectionResult.Failed {
+        val message = ConnectionErrors.describe(error)
+        change { it.copy(issue = UiIssue(UiIssueCode.SAVE_FAILED, message), status = message, diagnostic = message) }
+        return SaveConnectionResult.Failed(message)
+    }
+
+    fun clearIssue() { change { it.copy(issue = null) } }
 
     /** Tests a candidate without changing saved config, projects, or the existing session WebSocket. */
     fun testConnection(candidate: ConnectionConfig? = null): Job {
@@ -257,8 +334,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             markUncertain("已离开前台，尚未收到明确回执；请检查历史")
             persist()
             retry?.cancel(); api.disconnect()
-            change { it.copy(connected = false, status = if (it.sessionId.isBlank()) it.status else "已在后台断开；服务器任务仍会继续") }
-            updates.cancelDownload()
+            change { it.copy(connected = false, connectionConnecting = false, status = if (it.sessionId.isBlank()) it.status else "已在后台断开；服务器任务仍会继续") }
         }
     }
 
@@ -365,28 +441,31 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         val selection = ++selectionGeneration
         val generation = requestGeneration
         val before = state.value
-        if ((projectId != before.projectId || resumeId != before.sessionId) &&
-            (before.draftText.isNotBlank() || before.attachments.isNotEmpty() || before.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN))) {
-            change { it.copy(status = "当前会话仍有草稿或未确认消息；请先处理发送箱再切换") }
-            return@run
-        }
+        if ((projectId != before.projectId || resumeId != before.sessionId) && switchBlocked(before)) return@run
         val result = api.rest("/api/v1/sessions", buildJsonObject { put("projectId", projectId); resumeId?.let { put("resumeSessionId", it) } })
         if (!current(generation)) return@run
         if (selection != selectionGeneration) return@run
         val sameSession = result.text("sessionId") == state.value.sessionId && projectId == state.value.projectId
         val latest = state.value
-        if (!sameSession && (latest.draftText.isNotBlank() || latest.attachments.isNotEmpty() || latest.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN))) {
-            change { it.copy(status = "切换期间产生了新草稿或未确认消息，未切换会话；你的输入已保留。") }
-            return@run
-        }
+        if (!sameSession && switchBlocked(latest)) return@run
+        // Save the latest input, including any typing performed while REST selection was in flight.
+        drafts.put(snapshot())
+        val targetId = result.text("sessionId")
+        val target = if (sameSession) snapshot() else if (latest.sessionId.isBlank()) {
+            // An unbound first draft belongs to the first selected session on this same connection.
+            snapshot().copy(projectId = projectId, sessionId = targetId)
+        } else drafts.get(projectId, targetId)
+        val targetOutbox = target.outbox?.let { box -> OutboxEntry.from(box) }?.uncertain("会话已重新打开，旧命令是否接受未知；未自动重发")
         historyGeneration++; resetMetadata()
         markUncertain("会话已重新打开，旧命令是否接受未知；未自动重发")
+        if (!sameSession && latest.sessionId.isBlank()) drafts.remove(latest.projectId, latest.sessionId)
         api.disconnect(); retry?.cancel(); sessionEpoch++
-        if (!sameSession) pending.clear()
-        change { it.copy(sessionId = result.text("sessionId"), projectId = projectId, conversation = Conversation(),
-            draftText = if (sameSession) it.draftText else "", draftType = if (sameSession) it.draftType else "prompt",
-            outbox = if (sameSession) it.outbox else null, attachments = if (sameSession) it.attachments else emptyList(),
-            pendingCount = pending.size, historyCursor = null, historyBranchId = null, historyNotice = "", connected = false,
+        if (!sameSession) pending.clear() // switchBlocked proved no in-flight command can be lost.
+        if (targetOutbox?.unresolved == true) pending.add(targetOutbox.id)
+        change { it.copy(sessionId = targetId, projectId = projectId, conversation = Conversation(),
+            draftText = target.draftText, draftType = target.draftType,
+            outbox = targetOutbox, attachments = target.draftAttachments, issue = null,
+            pendingCount = pending.size, historyCursor = null, historyBranchId = null, historyNotice = "", connected = false, connectionConnecting = false,
             sessionName = if (sameSession) it.sessionName else "", selectedModel = null, model = "", modelChanging = false,
             thinkingLevel = "", thinkingLevels = emptyList(), usage = null, usageLoading = false, usageNotice = "尚未读取用量",
             extensionUi = if (sameSession) it.extensionUi.copy(snapshotReady = false) else ExtensionUiState(supported = it.extensionUi.supported,
@@ -398,11 +477,22 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         resync(); connect()
     }
 
+    private fun switchBlocked(value: UiState): Boolean {
+        val issue = when {
+            value.outbox?.unresolved == true -> UiIssue(UiIssueCode.UNCONFIRMED_DELIVERY, "请先核对当前会话的未确认消息；普通草稿与附件会自动按会话保存。")
+            pending.isNotEmpty() -> UiIssue(UiIssueCode.PENDING_COMMANDS, "当前会话仍有未确认命令，请等待回执后切换；不会丢弃待确认标记。")
+            value.uploading -> UiIssue(UiIssueCode.UPLOAD_IN_PROGRESS, "请等待当前会话的附件上传完成后切换。")
+            else -> null
+        }
+        if (issue != null) change { it.copy(issue = issue, status = issue.message) }
+        return issue != null
+    }
+
     private fun connect() {
         if (!foreground || state.value.sessionId.isBlank() || state.value.conversation.exited) return
         retry?.cancel()
         val epoch = sessionEpoch
-        change { it.copy(connected = false, status = "正在连接会话 WebSocket…", diagnostic = "服务器可达；正在验证会话实时通道") }
+        change { it.copy(connected = false, connectionConnecting = true, status = "正在连接会话 WebSocket…", diagnostic = "服务器可达；正在验证会话实时通道") }
         try {
             api.open(state.value.sessionId, state.value.conversation.seq, { event ->
                 if (epoch == sessionEpoch && !events.trySend(event).isSuccess && recoveryScheduled.compareAndSet(false, true)) {
@@ -410,14 +500,14 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                     viewModelScope.launch { try { markUncertain("实时事件缓冲溢出，未回执消息请检查历史"); resync(); connect() } catch (e: Exception) { error(e) } finally { recoveryScheduled.set(false) } }
                 }
             }, { reason -> viewModelScope.launch { if (epoch == sessionEpoch) disconnected(reason) } })
-        } catch (e: Exception) { error(e) }
+        } catch (e: Exception) { change { it.copy(connectionConnecting = false) }; error(e) }
     }
 
     private fun disconnected(reason: String) {
         resetMetadata()
         change { it.copy(selectedModel = null) }
         markUncertain("连接已断开，消息是否接受未知；请检查历史")
-        change { it.copy(connected = false, status = "会话 WebSocket 已断开", diagnostic = reason) }
+        change { it.copy(connected = false, connectionConnecting = false, status = "会话 WebSocket 已断开", diagnostic = reason) }
         if (foreground && !state.value.conversation.exited) {
             retry?.cancel()
             retry = viewModelScope.launch { delay((1000L shl retries.coerceAtMost(5)).coerceAtMost(30000)); retries++; connect() }
@@ -432,14 +522,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         } else if (state.value.conversation.exited) reopenSession() else connect()
     }
     fun refreshHistory() = run { _ -> resync(); reconnect() }
-    fun acknowledgeUncertain() {
-        if (state.value.outbox?.status == OutboxStatus.SENDING) return
-        pending.clear()
-        change { it.copy(pendingCount = 0, outbox = it.outbox?.let { box ->
-            if (box.status == OutboxStatus.UNCERTAIN) box.copy(status = OutboxStatus.REJECTED, reason = "已手动核对历史；请明确选择恢复草稿后再发送") else box
-        }, status = "已确认不确定命令；未自动重发，可从发送箱恢复草稿") }
-        persist()
-    }
+    @Deprecated("Use resolveAsAlreadyReceived or restoreAfterReview after an explicit history review")
+    fun acknowledgeUncertain() { resolveAsAlreadyReceived() }
 
     fun discardDraft() {
         if (state.value.outbox?.status in setOf(OutboxStatus.SENDING, OutboxStatus.UNCERTAIN)) return
@@ -452,7 +536,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         if (event.text("type") == "hello") {
             require(event.long("protocolVersion") == 1L) { "WebSocket 协议版本不兼容" }
             retries = 0
-            change { it.copy(connected = true, serverReachable = true, status = if (pending.isEmpty()) "服务器已连接，会话实时通道已连接" else "实时通道已连接；有 ${pending.size} 个不确定命令，请检查历史", diagnostic = "WebSocket hello 已验证，协议版本 1") }
+            change { it.copy(connected = true, connectionConnecting = false, serverReachable = true, status = if (pending.isEmpty()) "服务器已连接，会话实时通道已连接" else "实时通道已连接；有 ${pending.size} 个不确定命令，请检查历史", diagnostic = "WebSocket hello 已验证，协议版本 1") }
             extensionDisconnected(); resetMetadata()
             refreshMetadata(); refreshStats(); refreshCommands()
         }
@@ -461,7 +545,7 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         val r = event.obj("record")
         if (r.text("type") == "response") {
             val success = (r["success"] as? JsonPrimitive)?.booleanOrNull
-            if (success != null) pending.remove(r.text("id"))
+            if (success != null && !r.flag("uncertain")) pending.remove(r.text("id"))
             val data = r.obj("data")
             handleMetadataResponse(r)
             val outgoing = state.value.outbox
@@ -470,9 +554,9 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
                 if (success) change { it.copy(outbox = outgoing.resolve(r.text("id"), success, data.text("disposition")), draftText = "", attachments = emptyList(),
                     status = when (data.text("disposition")) { "queued" -> "消息已被 Pi 接受并排队"; "handled" -> "消息已由扩展处理"; else -> "消息已被 Pi 接受" }) }
                 else if (r.flag("uncertain")) change { it.copy(outbox = outgoing.resolve(r.text("id"), success, uncertain = true),
-                    draftText = outgoing.text, draftType = outgoing.type, attachments = outgoing.pendingImages(), status = "服务器无法确认 Pi 是否接受；请同步历史后核对，未自动重发") }
+                    draftText = outgoing.text, draftType = outgoing.draftType, attachments = outgoing.pendingImages(), status = "服务器无法确认 Pi 是否接受；请同步历史后核对，未自动重发") }
                 else change { it.copy(outbox = outgoing.resolve(r.text("id"), success),
-                    draftText = outgoing.text, draftType = outgoing.type, attachments = outgoing.pendingImages(), status = "消息被拒绝；输入和附件已保留，请检查后重试") }
+                    draftText = outgoing.text, draftType = outgoing.draftType, attachments = outgoing.pendingImages(), status = "消息被拒绝；输入和附件已保留，请检查后重试") }
                 persist()
             } else if (success == false) change { it.copy(status = "服务器拒绝 ${r.text("command")} 命令；请检查当前状态后重试") }
             change { it.copy(pendingCount = pending.size) }
@@ -493,7 +577,8 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (r.text("type") == "bridge_incomplete") change { it.copy(status = "部分记录超过安全大小，内容未完整显示；不会自动重发或重复同步。") }
         val reduced = EventReducer.reduce(state.value.conversation, event)
-        change { it.copy(conversation = reduced, connected = it.connected && !reduced.exited, status = if (reduced.exited) "Pi 进程已退出，请点击重新打开会话" else it.status) }
+        change { it.copy(conversation = reduced, connected = it.connected && !reduced.exited,
+            connectionConnecting = it.connectionConnecting && !reduced.exited, status = if (reduced.exited) "Pi 进程已退出，请点击重新打开会话" else it.status) }
         if (wasBusy && !reduced.busy && !reduced.exited) refreshStats()
         if (reduced.exited) {
             markUncertain("Pi 进程已退出，未回执消息请核对历史；未自动重发")
@@ -832,6 +917,12 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
         } catch (e: Exception) { error(e); false }
     }
 
+    /** Immediate input adjusts a running task; when idle it starts a prompt. Never changes composer preference. */
+    fun sendNow(text: String): Boolean = send(text, "prompt")
+
+    /** Explicit follow-up: execute after the current task, not immediate steering. */
+    fun sendAfterCurrent(text: String): Boolean = send(text, "follow_up")
+
     fun send(text: String, type: String): Boolean {
         if (text.isBlank()) return false
         val before = state.value
@@ -843,20 +934,22 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             val reason = ModelMetadata.imageBlockReason(before.selectedModel, before.modelChanging)
             if (reason != null) { change { it.copy(status = reason) }; return false }
         }
-        val effectiveType = if (type == "prompt" && before.conversation.busy) "steer" else type
-        if (effectiveType !in setOf("prompt", "steer", "follow_up")) return false
+        val effectiveType = SendPolicy.effectiveType(type, before.conversation.busy) ?: return false
         try {
+            require(text.length <= 256 * 1024) { "消息过长" }
             check(before.connected && !before.conversation.exited) { "会话尚未连接，消息未发送" }
             check(!before.uploading) { "请等待图片上传完成" }
             check(pending.size < 32) { "未确认命令过多，请重新连接并检查历史" }
             AttachmentBudget.validate(before.attachments.map { it.size })
             val entry = OutboxEntry(java.util.UUID.randomUUID().toString(), effectiveType, text,
-                before.attachments.map { it.id }, before.attachments.map { it.size })
-            change { it.copy(draftText = text, draftType = effectiveType, outbox = entry,
+                before.attachments.map { it.id }, before.attachments.map { it.size }, draftType = before.draftType)
+            change { it.copy(draftText = text, outbox = entry, issue = null,
                 status = if (effectiveType != type) "任务运行中，已改为调整任务；等待 Pi 明确回执，草稿仍保留" else "等待 Pi 明确回执；输入和附件仍保留") }
             // Persist before handing bytes to the socket. A crash from here can only become UNCERTAIN, never auto-replayed.
             persistJob?.cancel()
-            settings.save(api.config, snapshot())
+            val saved = snapshot()
+            drafts.put(saved)
+            settings.save(api.config, saved, drafts.all())
             try {
                 api.send(buildJsonObject { put("type", effectiveType); put("message", text) }, before.attachments.map { it.id }, entry.id)
                 pending.add(entry.id)
@@ -919,6 +1012,14 @@ class PocketViewModel(application: Application) : AndroidViewModel(application) 
             change { it.copy(attachments = it.attachments + image, status = "图片已上传；当前提示合计上限 4 MiB") }
             persist()
         } finally { change { it.copy(uploading = false) } }
+    }
+
+    fun removeAttachment(id: String): Boolean {
+        val value = state.value
+        if (value.outbox?.unresolved == true || value.attachments.none { it.id == id }) return false
+        change { it.copy(attachments = it.attachments.filterNot { image -> image.id == id }) }
+        persist()
+        return true
     }
 
     fun clearAttachments() {

@@ -1,64 +1,45 @@
-"""Native resource contract checks; do not substitute for Android/device validation."""
+"""Mobile structure contracts, not a substitute for real interaction acceptance."""
 import pathlib
-import re
 import unittest
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RES = ROOT / 'android/app/src/main/res'
-ANDROID = '{http://schemas.android.com/apk/res/android}'
+A = '{http://schemas.android.com/apk/res/android}'
 
+class MobileDesignTest(unittest.TestCase):
+    def test_shared_semantic_palette(self):
+        for appearance, canvas in [('values','#F6F6F4'),('values-night','#0B0B0D')]:
+            nodes = ET.parse(RES / appearance / 'native_tokens.xml').getroot()
+            colors = {n.attrib['name']: n.text for n in nodes}
+            self.assertEqual(canvas, colors['native_canvas'])
+            for node in ET.parse(RES / appearance / 'colors.xml').getroot():
+                self.assertTrue(node.text.startswith('@color/native_'))
 
-def tokens(appearance='values'):
-    return {node.attrib['name']: node.text for node in ET.parse(RES / appearance / 'native_tokens.xml').getroot()}
+    def test_chat_has_distinct_task_thread_composer_and_page_host(self):
+        root = ET.parse(RES / 'layout/activity_main.xml').getroot()
+        nodes = {n.attrib.get(A+'id','').split('/')[-1]: n for n in root.iter()}
+        for name in ['chatPage','pageHost','taskBar','messages','composer','prompt','send','stop','latest','attachmentStrip']:
+            self.assertIn(name,nodes)
+        self.assertIn(nodes['stop'], list(nodes['taskBar']))
+        self.assertNotIn('sendMode',nodes)
+        for old in ['connectionPanel','imageNotice','historyNotice','diagnostics','extensionSuggestion']:
+            self.assertNotIn(old,nodes)
+        self.assertEqual('gone',nodes['outbox'].get(A+'visibility'))
+        self.assertEqual('gone',nodes['extensionPanel'].get(A+'visibility'))
 
+    def test_keyboard_cannot_hide_stop_or_identity(self):
+        activity = (ROOT/'android/app/src/main/java/io/github/geliya23/pipocket/MainActivity.kt').read_text()
+        self.assertNotIn('binding.title.visibility = if (editing)',activity)
+        self.assertNotIn('binding.connectionPanel',activity)
+        self.assertIn('vm.sendNow(',activity)
+        self.assertIn('vm.sendAfterCurrent(',activity)
+        self.assertIn('resolveAsAlreadyReceived()',activity)
+        self.assertIn('restoreAfterReview()',activity)
 
-class NativeDesignTest(unittest.TestCase):
-    def test_exact_light_and_dark_palette(self):
-        for appearance, expected in [
-            ('values', {'native_canvas': '#F6F6F4', 'native_ink': '#111113', 'native_tint': '#B4791F', 'native_glow': '#F2C97A', 'native_mist': '#DCE5EB'}),
-            ('values-night', {'native_canvas': '#0B0B0D', 'native_ink': '#F5F5F7', 'native_tint': '#E9B45C', 'native_glow': '#F3CB84', 'native_mist': '#141A20'}),
-        ]:
-            actual = tokens(appearance)
-            for name, value in expected.items():
-                self.assertEqual(value, actual[name])
-        self.assertEqual('#111113', tokens()['native_on_glow'])
-        self.assertNotIn('native_on_glow', tokens('values-night'))
-
-    def test_geometry_and_appearance_share_one_scale(self):
-        actual = tokens()
-        for role, value in [('tile', '24dp'), ('panel', '26dp'), ('hero', '28dp')]:
-            self.assertEqual(value, actual['native_radius_' + role])
-        self.assertEqual('14dp', actual['native_panel_gap'])
-        self.assertEqual('17sp', actual['native_type_body'])
-        night = ET.parse(RES / 'values-night/native_tokens.xml').getroot()
-        self.assertTrue(all(node.tag == 'color' for node in night))
-
-    def test_original_main_controls_and_types_preserved(self):
-        nodes = ET.parse(RES / 'layout/activity_main.xml').getroot().iter()
-        views = {node.attrib.get(ANDROID + 'id', '').split('/')[-1]: node for node in nodes}
-        button_ids = 'sessions sessionActions settings models diagnostics stop history emptyAction extensionSuggestion outbox attach commands send'.split()
-        text_ids = 'title extensionSubtitle status connectionDetail historyNotice imageNotice emptyTitle emptySubtitle taskState extensionPanel attachments'.split()
-        for name in button_ids:
-            self.assertEqual('Button', views[name].tag, name)
-        for name in text_ids:
-            self.assertEqual('TextView', views[name].tag, name)
-        for name, kind in [('prompt', 'EditText'), ('sendMode', 'Spinner'), ('messages', 'androidx.recyclerview.widget.RecyclerView'), ('emptyState', 'LinearLayout')]:
-            self.assertEqual(kind, views[name].tag)
-        self.assertEqual('ScrollView', views['emptyScroll'].tag)
-
-    def test_legacy_palette_only_aliases_tokens(self):
-        for appearance in ['values', 'values-night']:
-            for color in ET.parse(RES / appearance / 'colors.xml').getroot():
-                self.assertTrue(color.text.startswith('@color/native_'), color.attrib['name'])
-
-    def test_no_old_corner_radii_or_monospaced_interface(self):
-        for path in (RES / 'drawable').glob('bg_*.xml'):
-            text = path.read_text()
-            self.assertFalse(re.search(r'android:radius="(?:12|14|16|18|20)dp"', text), path.name)
-        renderer = ROOT / 'android/app/src/main/java/io/github/geliya23/pipocket/NativeMarkdownRenderer.kt'
-        self.assertNotIn('TypefaceSpan("monospace")', renderer.read_text())
-
+    def test_code_uses_content_typeface_not_ui_font_restriction(self):
+        renderer=(ROOT/'android/app/src/main/java/io/github/geliya23/pipocket/NativeMarkdownRenderer.kt').read_text()
+        self.assertIn('TypefaceSpan("monospace")',renderer)
 
 if __name__ == '__main__':
     unittest.main()

@@ -33,7 +33,9 @@ object NativeMarkdownRenderer {
                     span(RelativeSizeSpan(1f + (7 - level) * .09f), mark)
                 }
                 "code", "codeblock" -> {
-                    // Code retains the system face; the recessed well distinguishes it.
+                    // Code is authored content, not app chrome: preserve its fixed-width face
+                    // for indentation/alignment. Fenced blocks also get a scrollable native well.
+                    span(TypefaceSpan("monospace"), mark)
                     span(BackgroundColorSpan(ContextCompat.getColor(context, R.color.native_well)), mark)
                 }
                 "quote" -> span(QuoteSpan(ContextCompat.getColor(context, R.color.native_ink_secondary)), mark)
